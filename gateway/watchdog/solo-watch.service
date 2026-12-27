@@ -1,0 +1,29 @@
+[Unit]
+Description=MiniGate Solo SSH admission and local counters
+After=ssh.service systemd-journald.service network.target
+Wants=network.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/minigate-solo/watch.py
+Restart=on-failure
+RestartSec=8
+RuntimeDirectory=minigate-solo
+RuntimeDirectoryMode=0755
+User=root
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=100M
+TasksMax=12
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+ <key>Label</key><string>local.minigate.solo</string>
+ <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>-I</string><string>/Library/MiniGateSolo/solo.py</string><string>run</string></array>
+ <key>RunAtLoad</key><true/>
+ <key>KeepAlive</key><dict><key>PathState</key><dict><key>/Library/MiniGateSolo/enabled</key><true/></dict></dict>
+ <key>ThrottleInterval</key><integer>3</integer>
+ <key>WorkingDirectory</key><string>/Library/MiniGateSolo</string>
+ <key>StandardErrorPath</key><string>/Library/MiniGateSolo/Private/service.log</string>
+ <key>ProcessType</key><string>Interactive</string>
+</dict></plist>

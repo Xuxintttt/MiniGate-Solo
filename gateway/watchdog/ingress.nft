@@ -1,0 +1,20 @@
+# Only the dedicated Solo host. A separate input chain never touches egress.
+table inet mgs_input {
+    set quiet4 { type ipv4_addr; flags timeout; timeout 15m; size 4096; }
+    set quiet6 { type ipv6_addr; flags timeout; timeout 15m; size 4096; }
+    counter limited { }
+    counter unwanted { }
+    chain protect {
+        type filter hook input priority -8; policy drop;
+        iifname "lo" accept
+        ct state { established, related } accept
+        meta l4proto { icmp, ipv6-icmp } accept
+        ip protocol udp udp sport 67 udp dport 68 accept
+        ip6 nexthdr udp udp sport 547 udp dport 546 accept
+        ct state invalid drop
+        tcp dport 22 ct state new tcp flags & (syn|ack) == syn ip saddr @quiet4 meter mobile4 size 4096 { ip saddr timeout 15m limit rate over 6/minute burst 1 packets } counter name limited drop
+        tcp dport 22 ct state new tcp flags & (syn|ack) == syn ip6 saddr @quiet6 meter mobile6 size 4096 { ip6 saddr timeout 15m limit rate over 6/minute burst 1 packets } counter name limited drop
+        tcp dport 22 ct state new accept
+        counter name unwanted drop
+    }
+}
