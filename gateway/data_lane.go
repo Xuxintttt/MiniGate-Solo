@@ -28,7 +28,7 @@ type dataLink struct {
 }
 
 func (g *relay) verifiedDataSSH(ctx context.Context) (dataSSH, error) {
-	s, err := connect(ctx, g.cfg.Server)
+	s, err := connectObserved(ctx, g.cfg.Server, newRecord())
 	if err != nil {
 		if strings.Contains(err.Error(), "公钥") || strings.Contains(err.Error(), "身份") {
 			g.fail(err.Error())

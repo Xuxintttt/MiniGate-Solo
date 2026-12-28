@@ -30,6 +30,7 @@ type counts struct {
 	UDP, DirectDNS, IPv6, Other, FaultTCP, FaultDNS, Proxy, DoH, Flows, In, Out, UDPProbe, Management, STUN, DiagnosticSTUN atomic.Int64
 }
 type relay struct {
+	diagnostics
 	security atomic.Pointer[serverStats]
 	dnsStats
 	book         proofBook

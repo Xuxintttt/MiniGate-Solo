@@ -1,4 +1,4 @@
-# MiniGate Solo 4.7.3 · Mac 上的文件与连接授权
+# MiniGate Solo 4.7.4 · Mac 上的文件与连接授权
 
 适用于安装了配套面板和命令服务、并完成网络登记的 Mac。
 

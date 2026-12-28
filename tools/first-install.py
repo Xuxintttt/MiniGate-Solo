@@ -20,7 +20,7 @@ import tempfile
 import time
 import zipfile
 
-VERSION = '4.7.3'
+VERSION = '4.7.4'
 APP = Path('/Applications/MiniGate Solo.app')
 ACTIONS = Path('/Library/MiniGatePanelActions')
 HOME = Path('/Library/MiniGateSolo')
@@ -348,7 +348,7 @@ def main(args):
     print('新机条件检查通过。')
     if args in (['--preflight'],['--preflight-privacy']):
         return
-    print('将安装 MiniGate Solo 4.7.3、本机后台服务并创建专用工作目录。')
+    print('将安装 MiniGate Solo 4.7.4、本机后台服务并创建专用工作目录。')
     print('1  安装并进入网络配置，检查 Wi-Fi 和官方 Claude。')
     print('2  安装后先用定位隐私，无需配置服务器。两项均安装完整 Solo 和配套服务。')
     choice = input('输入 1 或 2 确认安装，其他输入取消 > ').strip()

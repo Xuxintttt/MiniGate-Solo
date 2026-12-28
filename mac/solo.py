@@ -452,7 +452,7 @@ def journal(code,mode='unknown',m=None,metrics=None,**detail):
         entry=dict(code=code,at=int(time.time()),wifi=state,filter=mode)
         if metrics:entry.update({k:v for k,v in metrics.items() if k!='reason'})
         entry.update(detail)
-        with mutex('journal'):
+        with mutex('journal',.25):
             data=pol['event_document'](pol['read_snapshot'](JOURNAL,limit=96*1024),entry)
             atomic(JOURNAL,data)
     except Exception:
@@ -465,6 +465,27 @@ def trace_failure(m,stage,why,pid,attempts,blocked):
     try:
         d=dial_info(pid,False)
         journal(pol['event_reason'](stage,why,d),'blocked' if blocked else 'unknown',m,d,retry=attempts)
+    except Exception:pass
+
+# No system-log reads on either the packet or the grant path. No persistent
+# collector: a short, exact system predicate is used only near an incident.
+_radio_worker=None
+_last_radio=0
+def request_radio(restored=False):
+    global _radio_worker,_last_radio
+    try:
+        import threading
+        now=time.monotonic()
+        if _radio_worker and _radio_worker.is_alive():return
+        if _last_radio and now-_last_radio<(4 if restored else 20):return
+        def collect():
+            try:
+                info=pol['local_radio']()
+                if info and not stopped():journal('radio',**info)
+            except Exception:pass
+        _last_radio=now
+        _radio_worker=threading.Thread(target=collect,daemon=True)
+        _radio_worker.start()
     except Exception:pass
 
 def report_error(e):
@@ -597,6 +618,7 @@ def run():
                                 auto.reset()
                                 journal('opened' if sample['phase']=='first' else 'restored','checked',m,
                                         dial_info(relay.pid,True),ms=sample['elapsed'],retry=attempts)
+                                if attempts or sample['phase']=='restored':request_radio(True)
                                 attempts=0
                         if time.monotonic()-last_link>2:
                             last_link=time.monotonic()
@@ -640,7 +662,11 @@ def run():
                     if stopped():break
                     # Only a failed pre-handshake dial of this isolated generation
                     # can request renewal. Never infer it from the journal or UI.
-                    reason=dial_info(pid,False).get('reason') if why=='link' and isolated else None
+                    observation=dial_info(pid,False) if why=='link' and isolated else {}
+                    reason=observation.get('reason')
+                    category=pol['event_reason'](message,why,observation)
+                    if category in ('ssh_timeout','ssh_heartbeat','ssh_closed','tcp_timeout','dns','exit','unreachable') and isolated:
+                        with contextlib.suppress(Exception):request_radio()
                     if note_lease_failure(auto,m,present,reason):continue
                     if pending_wifi and not RECHECK.exists():continue
                     if RECHECK.exists():status('已收回许可，重新核验中')
@@ -652,6 +678,11 @@ def run():
                             elif prior.get('open') is False and 0<=time.time()-prior.get('time',0)<7:
                                 delay=pol['retry_delay'](message,failures)
                             notice=message if prior.get('open') is False and message else '隧道已停止，直连已阻断，正在重连'
+                            hint=pol['failure_hint'](category,observation.get('issue'),attempts)
+                            if hint:
+                                notice=notice.split(' · 已阻断直连')[0]+' · '+hint
+                            if attempts:
+                                notice+=' · 第 '+str(attempts)+' 次 · '+str(round(delay,1))+' 秒后重试'
                             status(notice[:160])
                         except Exception:status('正在重新连接')
                 except Exception as e:

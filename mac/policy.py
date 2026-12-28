@@ -353,7 +353,7 @@ def digest(obj):
 def retry_delay(message,consecutive):
     """Only shorten the delay after a known network interruption."""
     transient=('独立出口采样重试仍未取得响应','SSH 通道失去响应','出口 SSH 已中断','Mac 心跳超时',
-               '出口 · SSH 连接在传输前中断','转发心跳超时','网关心跳中断','固定出口地区采样超时','系统唤醒，重新全检')
+               '出口 · SSH 连接在传输前中断','出口 · SSH 握手超时','出口 · TCP 建连超时','转发心跳超时','网关心跳中断','固定出口地区采样超时','系统唤醒，重新全检')
     if not isinstance(message,str) or not message.startswith(transient):return 5
     return (.4,1.2,2.4,5)[min(3,max(0,consecutive))]
 
@@ -409,7 +409,7 @@ def break_reason(stage,exitcode,watch_down,stall,recheck,changing):
 
 # An observation is never an authorization. Keep a finite, fixed vocabulary
 # for local diagnosis. Do not copy arbitrary exception strings or network IDs.
-SECURITY_EVENTS=frozenset(('requested locked wifi_down wifi_up wifi_change dhcp_start dhcp_auto dhcp_ok dhcp_failed '
+SECURITY_EVENTS=frozenset(('radio requested locked wifi_down wifi_up wifi_change dhcp_start dhcp_auto dhcp_ok dhcp_failed '
     'opened restored recheck wake guard relay timeout link cancelled local_config '
     'host_key auth_denied limit_hint unreachable ssh_heartbeat ssh_closed ssh_failure '
     'dns webrtc ipv6 firewall route identity exit server_policy profile clock proof '
@@ -417,17 +417,96 @@ SECURITY_EVENTS=frozenset(('requested locked wifi_down wifi_up wifi_change dhcp_
 TRANSPORT_EVENTS=frozenset(p+'_'+x for p in ('tcp','ssh') for x in ('timeout','refused','reset','eof','other'))
 ATTEMPT_EVENTS=TRANSPORT_EVENTS|frozenset(('connected','host_key','auth_denied','limit_hint','unreachable','local_config','cancelled'))
 SECURITY_CODES=SECURITY_EVENTS|TRANSPORT_EVENTS
+
+# Optional fixed fields. A malformed observation cannot trigger DHCP, extend
+# a lease, or turn a failed check into a success.
+CHECK_TARGETS=frozenset(('ns','ptr','ip4','dual','region','web','compare'))
+CHECK_REASONS=frozenset(('timeout','tls','transport','upstream','command','permit',
+    'invalid','http','cancelled','unknown','evidence','record','rcode','validation'))
+QUALITY_BOUNDS={'keyms':(-1,60000),'budget':(0,20000),'rtt':(0,600000),
+    'retr':(0,2**40-1),'sent':(0,2**40-1),'tries':(0,3),'checkms':(0,120000),
+    'a1':(0,120000),'an':(0,120000),'samples':(1,6),'signal':(-120,-1),
+    'rate':(0,100000),'receive':(0,100000),'resend':(0,10000000),'failed':(0,10000000),
+    'frames':(0,10000000),'age':(0,30)}
+def in_range(k,v):
+    lo,hi=QUALITY_BOUNDS[k]
+    return type(v) is int and lo<=v<=hi
+def check_detail(d):
+    if not isinstance(d,dict):return {}
+    if (type(d.get('Target')) is not str or d['Target'] not in CHECK_TARGETS or
+            type(d.get('Reason')) is not str or d['Reason'] not in CHECK_REASONS):return {}
+    times={k:d.get(f) for k,f in (('tries','Attempts'),('checkms','Elapsed'),('a1','FirstMS'),('an','LastMS'))}
+    if not all(in_range(k,v) for k,v in times.items()):return {}
+    return dict(times,target=d['Target'],issue=d['Reason'])
+
+def radio_summary(raw,now):
+    """Short, passive summary only. Ignore unknown log layouts, old or partial data."""
+    import datetime,statistics
+    if type(raw) is not bytes or not 0<len(raw)<=65536:return {}
+    found={}
+    for line in raw.splitlines():
+        if len(line)>8192:continue
+        try:
+            row=json.loads(line)
+            if type(row) is not dict or not str(row.get('processImagePath','')).endswith('/airportd'):continue
+            stamp=row['timestamp']
+            if not isinstance(stamp,str) or not re.search(r'[+-]\d{4}$',stamp):continue
+            when=datetime.datetime.fromisoformat(stamp[:-2]+':'+stamp[-2:]).timestamp()
+            if not 0<=now-when<=22:continue
+            message=row['eventMessage']
+            if type(message) is not str or 'LQM: rssi=' not in message:continue
+            header=message.split('network =',1)[0]
+            fields={}
+            for dst,src in (('signal','rssi'),('rate','txRate'),('receive','rxRate'),('frames','txFrames'),('failed','txFail'),('resend','txRetrans')):
+                hits=re.findall(r'(?:^|\s)'+src+r'=(-?\d{1,8}(?:\.\d{1,3})?)(?:dBm|Mbps)?(?=\s|$)',header)
+                if len(hits)!=1:break
+                value=round(float(hits[0])*(10 if dst in ('rate','receive') else 1))
+                if not in_range(dst,value):break
+                fields[dst]=value
+            if len(fields)==6:found[when]=fields
+        except (ValueError,TypeError,KeyError,OverflowError,OSError):continue
+    stamps=sorted(found)[-6:]
+    if not stamps or now-stamps[-1]>10:return {}
+    out={k:round(statistics.median(found[t][k] for t in stamps)) for k in found[stamps[-1]]}
+    return dict(out,samples=len(stamps),age=int(now-stamps[-1]))
+
+def failure_hint(code,issue,retry):
+    if code=='ssh_timeout':
+        return '握手超时，检查热点质量及服务器响应'
+    if code in ('dns','exit'):
+        if issue=='timeout':return '传输等待超时，检查无线重传和隧道延迟'
+        if issue=='upstream':return '加密解析上游返回错误，保持阻断'
+        if issue=='tls':return 'TLS 核验失败，请检查时间与服务器身份'
+        if issue=='permit':return '许可已失效，等待重新核验'
+    if code in ('auth_denied','host_key','server_policy','identity'):
+        return '请核对服务器和本机配置，未恢复直连'
+    if retry>=3 and code in ('unreachable','tcp_timeout'):
+        return '请确认热点仍可用，按 ⌘5 查看当前地址'
+    return ''
+
 def dial_measure(d,pid,now,opened=False):
     if not isinstance(d,dict) or type(d.get('PID')) is not int or d['PID']!=pid:return {}
     if type(d.get('At')) is not int or not -1<=now-d['At']<180:return {}
     if not isinstance(d.get('Code'),str) or d['Code'] not in ATTEMPT_EVENTS:return {}
-    if (d['Code']=='connected')!=opened or type(d.get('Pinned')) is not bool:return {}
+    if type(d.get('Pinned')) is not bool:return {}
+    check=check_detail(d.get('Check')) if d['Code']=='connected' and not opened and d['Pinned'] else {}
+    if (d['Code']=='connected')!=opened and not check:return {}
     bounds={'TCP':(-1,604800000),'SSH':(-1,604800000),'First':(-1,604800000),'RX':(0,2**31-1),'TX':(0,2**31-1)}
     if not all(type(d.get(k)) is int and lo<=d[k]<=hi for k,(lo,hi) in bounds.items()):return {}
-    return dict(tcp=d['TCP'],ssh=d['SSH'],first=d['First'],rx=d['RX'],tx=d['TX'],pin=d['Pinned'],reason=d['Code'])
+    out=dict(tcp=d['TCP'],ssh=d['SSH'],first=d['First'],rx=d['RX'],tx=d['TX'],pin=d['Pinned'],reason=d['Code'])
+    for k,field in (('keyms','KeyMS'),('budget','LimitMS')):
+        if in_range(k,d.get(field)):out[k]=d[field]
+    link=d.get('Link')
+    if isinstance(link,dict):
+        for k,field in (('rtt','RTT'),('retr','Retrans'),('sent','Packets')):
+            if in_range(k,link.get(field)):out[k]=link[field]
+    out.update(check)
+    return out
 def event_reason(stage,why,dial):
     if why in ('wifi','recheck','wake','timeout','guard','relay'):return 'wifi_change' if why=='wifi' else why
     if dial and dial.get('reason') in ATTEMPT_EVENTS-{'connected'}:return dial['reason']
+    if dial and dial.get('target') in CHECK_TARGETS:
+        return 'dns' if dial['target'] in ('ns','ptr') else 'exit'
     text=stage if isinstance(stage,str) else ''
     for code,markers in [
         ('daily',('24 小时已到',)),('wake',('系统唤醒，重新全检',)),('ssh_heartbeat',('SSH 通道失去响应',)),
@@ -446,7 +525,11 @@ def allowed_event(o):
     if type(o.get('at'))!=int or not 0<o['at']<32503680000:return False
     if o.get('wifi') not in ('up','down','unknown') or o.get('filter') not in ('blocked','checked','direct','unknown'):return False
     allowed={'code','at','wifi','filter','ms','tcp','ssh','first','rx','tx','pin','retry'}
-    if set(o)-allowed:return False
+    if set(o)-allowed-set(QUALITY_BOUNDS)-{'target','issue'}:return False
+    if 'target' in o or 'issue' in o:
+        if (type(o.get('target')) is not str or o['target'] not in CHECK_TARGETS or
+            type(o.get('issue')) is not str or o['issue'] not in CHECK_REASONS):return False
+    if any(k in o and not in_range(k,o[k]) for k in QUALITY_BOUNDS):return False
     for k in ('ms','tcp','ssh','first','rx','tx','retry'):
         if k in o and (type(o[k])!=int or not (-1 if k in ('tcp','ssh','first') else 0)<=o[k]<2**40):return False
     return 'pin' not in o or type(o['pin']) is bool
@@ -466,3 +549,18 @@ def event_document(old,new):
         valid=valid[10:];data=encode()
     return data
 
+
+def local_radio():
+    """On-demand passive diagnostic, not used to authorize or configure networking."""
+    import subprocess as sp
+    try:
+        res=sp.run(['/usr/bin/log','show','--info','--last','22s','--style','ndjson',
+            '--predicate','process == "airportd" AND eventMessage CONTAINS "LQM: rssi=" AND eventMessage CONTAINS "txRetrans="'],
+            timeout=2.8,check=True,stdout=sp.PIPE,stderr=sp.DEVNULL,stdin=sp.DEVNULL)
+        return radio_summary(res.stdout,time.time())
+    except (OSError,sp.SubprocessError):return {}
+
+if __name__=='__main__':
+    import sys
+    if sys.argv[1:]!=['--wifi-summary']:sys.exit(2)
+    print(json.dumps(local_radio(),separators=(',',':')))

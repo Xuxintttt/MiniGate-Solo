@@ -19,7 +19,7 @@ func (g *relay) region(ctx context.Context) (string, error) {
 	// Keep the shared time limits and permit checks. Retain a bounded reason
 	// if the final attempt was interrupted, without exposing response text.
 	var last error
-	country, err := g.verifiedSample(ctx, func(attempt context.Context, i int) (string, error) {
+	country, err := g.namedSample(ctx, "region", func(attempt context.Context, i int) (string, error) {
 		v, e := g.regionOnce(attempt, i)
 		last = e
 		return v, e

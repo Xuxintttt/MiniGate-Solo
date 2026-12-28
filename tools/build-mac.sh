@@ -28,6 +28,7 @@ python3 -I tests/test_lease_recovery.py
 python3 -I tests/test_cleanup.py
 python3 -I tests/test_resilience.py
 python3 -I tests/test_security_log.py
+python3 -I tests/test_link_quality.py
 python3 -I tests/test_watchdog.py
 python3 -I tests/test_network_setup.py
 python3 -I tests/test_distribution.py

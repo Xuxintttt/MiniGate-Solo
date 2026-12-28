@@ -79,9 +79,20 @@ def web(phase,comparison=False):
         args+=['--rtc','--test-source',test_source(sys.argv[2]),'--test-port',str(test_port(sys.argv[2]))]
     start=time.monotonic()
     result=json.loads(command(args,19)[1])
-    if guest_retry(phase,time.monotonic()-start,'web',result):
+    first_done=time.monotonic()
+    tries=1
+    first=last=first_done-start
+    if guest_retry(phase,first,'web',result):
         time.sleep(.25)
+        tries=2
+        again=time.monotonic()
         result=json.loads(command(args,19)[1])
+        last=time.monotonic()-again
+    # Numeric diagnostic only. Keep the existing retry predicate and never
+    # reuse a prior response, failed page or challenge as browser evidence.
+    if phase!='fault':
+        result.update(tries=tries,elapsed=int(1000*(time.monotonic()-start)),
+                      firstMS=int(1000*first),lastMS=int(1000*last))
     return result
 def signed():
     app=Path('/Applications/Claude.app')

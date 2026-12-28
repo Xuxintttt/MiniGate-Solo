@@ -80,9 +80,25 @@ func run(parent context.Context, c config) (err error) {
 		offline("正在核验 SSH 主机身份与独立出口")
 	}
 	attempt := newRecord()
+	stopProgress := reportDial(ctx, attempt, offline)
 	up, e := connectObserved(ctx, c.Server, attempt)
+	stopProgress()
 	attempt.publish()
 	if e != nil {
+		if errors.Is(e, errConnectTransient) {
+			switch attempt.Code {
+			case "tcp_timeout":
+				return errors.New("出口 · TCP 建连超时")
+			case "ssh_timeout":
+				if attempt.Pinned {
+					return errors.New("出口 · SSH 握手超时，已确认主机指纹")
+				}
+				if attempt.First < 0 {
+					return errors.New("出口 · SSH 握手超时，未收到首字节")
+				}
+				return errors.New("出口 · SSH 握手超时，尚未核对指纹")
+			}
+		}
 		return errors.New("出口 · " + e.Error())
 	}
 	defer up.Close()
@@ -90,6 +106,9 @@ func run(parent context.Context, c config) (err error) {
 		return err
 	}
 	g := newRelay(ctx, c, nil, up)
+	g.primary = attempt.conn
+	g.handshakeMS = attempt.SSH
+	g.recordLink()
 	stop := context.AfterFunc(g.ctx, func() { up.Close() })
 	defer stop()
 	defer func() {
@@ -97,6 +116,16 @@ func run(parent context.Context, c config) (err error) {
 			err = reason
 		}
 		g.mode.Store(locked)
+		if v := socketSample(attempt.conn); v != nil {
+			attempt.Link = v
+		} else {
+			attempt.Link = g.link.Load()
+		}
+		var fault *checkError
+		if errors.As(err, &fault) {
+			attempt.Check = &fault.sample
+		}
+		attempt.publish()
 		g.cancel(err)
 		up.Close()
 		g.tr.CloseIdleConnections()
@@ -105,7 +134,7 @@ func run(parent context.Context, c config) (err error) {
 			reason = err.Error()
 		}
 		offline(reason)
-		logEvent("closed", map[string]any{"stage": reason, "open": false, "tcp": g.Flows.Load(), "udp": g.UDP.Load(), "stun": g.STUN.Load()})
+		logEvent("closed", map[string]any{"stage": reason, "open": false, "tcp": g.Flows.Load(), "udp": g.UDP.Load(), "stun": g.STUN.Load(), "check": attempt.Check, "link": attempt.Link})
 	}()
 	go g.watchProfile(time.Second)
 
@@ -115,7 +144,7 @@ func run(parent context.Context, c config) (err error) {
 	if e = trustedMac(ctx, c); e != nil {
 		return e
 	}
-	defer func() { g.cancel(err); g.stopBridge() }()
+	defer func() { g.recordLink(); g.cancel(err); g.stopBridge() }()
 	if e = g.launch(); e != nil {
 		return e
 	}

@@ -130,7 +130,11 @@ func (g *relay) ownProbe(ctx context.Context, host string) (string, error) {
 	if !probeHost(host) {
 		return "", errSettings
 	}
-	return g.verifiedSample(ctx, func(ctx context.Context, i int) (string, error) {
+	target := "ip4"
+	if host == "api64.ipify.org" {
+		target = "dual"
+	}
+	return g.namedSample(ctx, target, func(ctx context.Context, i int) (string, error) {
 		tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
 				if addr != host+":443" {

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Assemble an allowlisted 4.7.3 fresh-install directory, never an installed Mac."""
+"""Assemble an allowlisted 4.7.4 fresh-install directory, never an installed Mac."""
 from pathlib import Path
 import runpy
 import sys
@@ -9,7 +9,7 @@ SOURCE = TOOLS.parent
 INSTALL = runpy.run_path(str(TOOLS / 'first-install.py'))
 sha, require = INSTALL['sha'], INSTALL['require']
 
-GUIDE = """MiniGate Solo 4.7.3 · Apple 芯片 Mac 新机测试包
+GUIDE = """MiniGate Solo 4.7.4 · Apple 芯片 Mac 新机测试包
 
 准备
   先核对发布者另行提供的 ZIP SHA-256 和出处。本包采用本地临时签名，
@@ -25,7 +25,7 @@ GUIDE = """MiniGate Solo 4.7.3 · Apple 芯片 Mac 新机测试包
   请先核对可以通过云控制台救援。详细限制与恢复步骤见 SERVER.md。
 
 连接检查
-  主界面按 ⌘0 查看安全日志、服务器安全、中断恢复、检查网页及复测默认浏览器 DNS。
+  主界面按 ⌘0 查看无线质量、安全日志、服务器安全、中断恢复、检查网页及复测默认浏览器 DNS。
   专用密钥要求在服务器和本机另行登记。通用新机向导仍使用初始密码配置。
   未登记的服务器不显示安全统计。请在确认密钥可用后再停用旧的登录方式。
   恢复直连前，先保存工作，检查无法自动识别的浏览器及其他程序。

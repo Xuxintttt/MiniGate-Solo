@@ -27,7 +27,7 @@ ordinary=not on and where=='Automatic' and not (p/'stop').exists()
 keys=set('egress_policy proxy_transport dns_transport guest_settings browser_settings filesystem_boundary management_boundary fail_closed udp_policy ipv6_policy exit_consistency'.split())
 passed=set(v.get('checks',{}))
 ok=on and not (p/'stop').exists() and where=='MiniGateSolo' and v.get('open') and v.get('until',0)>time.time() and passed==keys
-print('\n  MiniGate Solo 4.7.3    本机只读诊断\n')
+print('\n  MiniGate Solo 4.7.4    本机只读诊断\n')
 print('  当前模式    ', '国内直连' if ordinary else v.get('description') or '已核验出口' if ok else '未确认放行，请看面板')
 print('  网络位置    ',where if where in ('Automatic','MiniGate','MiniGateSolo') else '其他')
 print('  面板签名    ','通过' if signed(app) else '需要检查')

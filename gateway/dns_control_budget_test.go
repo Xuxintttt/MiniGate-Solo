@@ -31,7 +31,7 @@ func TestControlsRequireBothFreshAndMatching(t *testing.T) {
 			var n atomic.Int32
 			hook := func(ctx context.Context, _ machine, exe string, args ...string) (string, error) {
 				n.Add(1)
-				if exe != "/usr/bin/dig" || len(args) != 10 || args[0] != "@"+dnsIP || args[2] != "+time=8" || args[3] != "+tries=1" || args[5] != "+comments" {
+				if exe != "/usr/bin/dig" || len(args) != 10 || args[0] != "@"+dnsIP || args[2] != "+time=10" || args[3] != "+tries=1" || args[5] != "+comments" {
 					return "", errors.New("unexpected args")
 				}
 				switch args[len(args)-1] {

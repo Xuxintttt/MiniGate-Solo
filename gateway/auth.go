@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -68,38 +69,71 @@ func connectObserved(ctx context.Context, l login, trace *dialRecord) (*ssh.Clie
 		}
 		return nil, errors.New("SSH 线路不可达")
 	}
+	return handshake(ctx, raw, l, auth, trace)
+}
+func handshake(ctx context.Context, raw net.Conn, l login, auth []ssh.AuthMethod, trace *dialRecord) (*ssh.Client, error) {
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
-	raw.SetDeadline(time.Now().Add(11 * time.Second))
-	mismatch, pinned := false, false
-	cfg := &ssh.ClientConfig{User: l.User, Auth: auth, HostKeyAlgorithms: hostAlgs(l.IsMac), HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		if ssh.FingerprintSHA256(key) != l.Key {
-			mismatch = true
-			return errors.New("host key")
-		}
-		pinned = true
-		return nil
-	}}
+	var mismatch, pinned atomic.Bool
 	var wire *observedWire
 	var stream net.Conn = raw
+	start := time.Now()
+	var err error
 	if trace != nil {
-		wire = &observedWire{Conn: raw, start: time.Now(), record: trace}
+		wire = &observedWire{Conn: raw, start: start, record: trace}
 		stream = wire
+		trace.conn = raw
+		if trace.phase != nil {
+			trace.phase.Store(phaseBanner)
+		}
+		err = wire.arm(ctx)
+	} else {
+		err = raw.SetDeadline(start.Add(initialHandshake))
 	}
+	if err != nil || ctx.Err() != nil {
+		raw.Close()
+		if trace != nil {
+			trace.Code = "cancelled"
+		}
+		return nil, errConnectTransient
+	}
+	cfg := &ssh.ClientConfig{User: l.User, Auth: auth, HostKeyAlgorithms: hostAlgs(l.IsMac), HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		if ssh.FingerprintSHA256(key) != l.Key {
+			mismatch.Store(true)
+			return errors.New("host key")
+		}
+		pinned.Store(true)
+		if wire != nil {
+			wire.acceptedKey()
+		}
+		return nil
+	}}
 	cc, ch, r, e := ssh.NewClientConn(stream, net.JoinHostPort(l.Host, strconv.Itoa(l.Port)), cfg)
+	if e == nil && (!pinned.Load() || mismatch.Load()) {
+		e = errSettings
+	}
+	if ctx.Err() != nil && !mismatch.Load() {
+		e = ctx.Err()
+	}
 	if wire != nil {
-		wire.finish(pinned, e)
+		if e == nil && wire.expired(time.Now()) {
+			e = context.DeadlineExceeded
+		}
+		wire.finish(pinned.Load(), e)
+		if v := socketSample(raw); v != nil {
+			trace.Link = v
+		}
 	}
 	if e != nil {
 		raw.Close()
-		if mismatch {
+		if mismatch.Load() {
 			if trace != nil {
 				trace.Code = "host_key"
 			}
 			return nil, errors.New("公钥改变，拒绝连接")
 		}
 		if strings.Contains(e.Error(), "authenticate") {
-			if trace != nil && pinned {
+			if trace != nil && pinned.Load() {
 				trace.Code = "auth_denied"
 			}
 			return nil, errors.New("SSH 身份验证被拒绝")
@@ -109,7 +143,13 @@ func connectObserved(ctx context.Context, l login, trace *dialRecord) (*ssh.Clie
 		}
 		return nil, errors.New("SSH 握手失败")
 	}
-	raw.SetDeadline(time.Time{})
+	if !stop() || ctx.Err() != nil || raw.SetDeadline(time.Time{}) != nil {
+		raw.Close()
+		if trace != nil {
+			trace.Code = "cancelled"
+		}
+		return nil, errConnectTransient
+	}
 	return ssh.NewClient(cc, ch, r), nil
 }
 func command(ctx context.Context, c *ssh.Client, script string) (string, error) {

@@ -14,11 +14,18 @@ import (
 // the requested type on macOS and the corresponding server-side observation.
 // Only these public controls are allowed before the grant. Never challenge
 // against the actual ISP PTR or a third-party DNS-leak testing service.
-// Keep the ordinary-user check alive for the relay's entire 7s DoH
-// budget, including the one existing upstream transport retry. One local
-// query per type. Both must prove a valid result under the original lease.
+// Ordinary requests keep their original limit. The two fixed controls have
+// room for 4.2s + 120ms + 4.2s inside the existing verification deadline.
 const dnsReplyBudget = 7 * time.Second
-const controlSeconds = int(dnsReplyBudget/time.Second) + 1
+const controlReplyBudget = 9 * time.Second
+const controlSeconds = int(controlReplyBudget/time.Second) + 1
+
+func replyBudget(q dns.Question) time.Duration {
+	if diagnosticQuestion(q) && (q.Qtype == dns.TypeNS || q.Qtype == dns.TypePTR) {
+		return controlReplyBudget
+	}
+	return dnsReplyBudget
+}
 
 type controlQuery func(context.Context, machine, string, ...string) (string, error)
 
@@ -67,23 +74,49 @@ func (g *relay) checkControls(parent context.Context, query controlQuery) error 
 	ctx, cancel := context.WithTimeout(parent, time.Duration(controlSeconds+1)*time.Second)
 	defer cancel()
 	controls := []resolverControl{{"example.com.", "NS", g.ctrlNS.Load}, {ptrControl, "PTR", g.ctrlPTR.Load}}
+	window := new(controlWindow)
+	if !g.controls.CompareAndSwap(nil, window) {
+		return errors.New("DNS 对照已在进行")
+	}
+	defer g.controls.CompareAndSwap(window, nil)
 	finished := make(chan error, len(controls))
 	for _, c := range controls {
 		go func() {
+			started := time.Now()
 			before := c.count()
 			text, err := query(ctx, g.cfg.Machine, "/usr/bin/dig", "@"+dnsIP, "+nosearch", "+time="+strconv.Itoa(controlSeconds), "+tries=1", "+noall", "+comments", "+answer", "+noedns", c.name, c.kind)
-			failure := func(why string) error { return errors.New("DNS " + c.kind + " 对照" + why) }
+			failure := func(why, reason string) error {
+				target := strings.ToLower(c.kind)
+				detail := window.slot(target).inspect(target)
+				if reason != "" {
+					detail.Reason = reason
+				}
+				if detail.Reason == "" {
+					detail.Reason = "unknown"
+				}
+				if detail.Elapsed == 0 {
+					detail.Elapsed = time.Since(started).Milliseconds()
+				}
+				if why == "返回 SERVFAIL" {
+					why += " · " + dnsReason(detail.Reason)
+				}
+				return &checkError{cause: errors.New("DNS " + c.kind + " 对照" + why), sample: detail}
+			}
 			switch code := controlStatus(text); {
-			case ctx.Err() != nil || !g.authorized(true):
-				finished <- failure("超时或原许可失效")
+			case !g.authorized(true):
+				finished <- failure("原许可失效", "permit")
+			case ctx.Err() != nil:
+				finished <- failure("对照进程超时", "command")
 			case err != nil:
-				finished <- failure("命令未完成")
+				finished <- failure("命令未完成", "command")
+			case code == "SERVFAIL":
+				finished <- failure("返回 SERVFAIL", "")
 			case code != "NOERROR":
-				finished <- failure("返回 " + code)
+				finished <- failure("返回 "+code, "rcode")
 			case !controlRecord(text, c.name, c.kind):
-				finished <- failure("缺少有效记录")
+				finished <- failure("缺少有效记录", "record")
 			case c.count() <= before:
-				finished <- failure("缺少本轮隧道证据")
+				finished <- failure("缺少本轮隧道证据", "evidence")
 			default:
 				finished <- nil
 			}

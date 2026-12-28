@@ -651,6 +651,14 @@ extension Gate {
         mock.currentBrowser="Safari"
         mock.recovery="15:04:02  网关异常退出 · 约 9.8 秒后重新通过核验。本次服务运行期间中断 1 次"
         mock.active=true
+        mock.link=LinkReading(rtt:178,retrans:3,ssh:1215,retries:1,stagger:true)
+        let quality=RadioObservation(signal:-28,rate:55,receive:10,failed:14,resend:130,frames:28,samples:4,age:2)
+        precondition(quality.valid && quality.warning)
+        mock.radio=quality;mock.radioTime="15:04:01"
+        let incident=Data(#"[{"code":"dns","at":1760000002,"wifi":"up","filter":"blocked","target":"ptr","issue":"timeout","tries":2,"a1":4200,"an":4200,"checkms":8520},{"code":"ssh_timeout","at":1760000003,"wifi":"up","filter":"blocked","pin":true,"ssh":15000,"first":220,"budget":15000,"keyms":775},{"code":"radio","at":1760000005,"wifi":"unknown","filter":"unknown","signal":-28,"rate":55,"receive":10,"failed":14,"resend":130,"frames":28,"samples":4,"age":2}]"#.utf8)
+        let labels=SecurityEvent.decode(incident)!
+        precondition(labels[0].radio?.warning==true && labels[1].title.contains("指纹") && labels[2].title.contains("PTR") && labels[2].measure.contains("8520"))
+        precondition(SecurityEvent.decode(Data(#"[{"code":"dns","at":1760000002,"wifi":"up","filter":"unknown","target":"unexpected","issue":"private"}]"#.utf8))==nil)
         var metrics=Dictionary(uniqueKeysWithValues:SoloServerStats.fields.map{($0,0)})
         let now=Int(Date().timeIntervalSince1970)
         metrics["version"]=1;metrics["since"]=now-3200;metrics["updated"]=now-5;metrics["invalid"]=37;metrics["failed"]=4
@@ -675,7 +683,7 @@ extension Gate {
         let entries=SecurityEvent.decode(journal)!
         precondition(entries.count==3 && entries[1].title.contains("待服务端确认") && entries[2].measure.contains("11001") && entries[0].line.contains("23.0"))
         precondition(SecurityEvent.decode(Data(count:98305))==nil && SecurityEvent.decode(Data("{}".utf8))==nil)
-        mock.events=entries;mock.eventHint="示例数据 · 共 3 条"
+        mock.events=labels+entries;mock.eventHint="示例数据 · 共 6 条"
         let eventHost=NSHostingController(rootView:EventList(model:mock))
         let logWindow=NSWindow(contentViewController:eventHost)
         logWindow.setContentSize(NSSize(width:620,height:590))

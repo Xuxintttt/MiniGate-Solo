@@ -61,7 +61,7 @@ func ownedFile(_ path:String)->Bool{
 func trustedStatus()->[String:Any]{
  guard ownedFile(statusPath),let b=try? Data(contentsOf:URL(fileURLWithPath:statusPath)),let o=try? JSONSerialization.jsonObject(with:b) as? [String:Any],let t=o["time"] as? Int,abs(Int(Date().timeIntervalSince1970)-t)<7 else{return [:]}
  if o["open"] as? Bool==true {
-    guard let build=o["build"] as? String, ["4.7.0","4.7.2","4.7.3"].contains(build) else{return [:]}
+    guard let build=o["build"] as? String, ["4.7.0","4.7.2","4.7.3","4.7.4"].contains(build) else{return [:]}
     guard let pid=(o["relayPID"] as? NSNumber)?.int32Value, pid>1, (kill(pid,0)==0 || errno==EPERM), !ownedFile(solo+"/recheck") else{return [:]}
  }
  return o
@@ -248,7 +248,7 @@ final class Gate:NSObject,NSApplicationDelegate,NSWindowDelegate,WKNavigationDel
   logo.imageScaling = .scaleProportionallyUpOrDown;fixed(logo,38);logo.heightAnchor.constraint(equalToConstant:38).isActive=true
   let title=label(brand,19,.bold)
   help=actionButton("",self,#selector(explain),.help,32,.help);help.toolTip="切换说明与本机恢复"
-  let version=label(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "4.7.3",12,.semibold,gray)
+  let version=label(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "4.7.4",12,.semibold,gray)
   let access=actionButton("文件保护",self,#selector(fileSettings),.lock,96)
   access.toolTip="文件权限与受管应用  ⌘7"
   let mast=h([logo,title,version,pad(),access,orbit,statusBadge,help],8)
@@ -715,7 +715,7 @@ final class Gate:NSObject,NSApplicationDelegate,NSWindowDelegate,WKNavigationDel
     wasOpen=ok
  }
  @objc func explain(){
-    show("网络总览（⌘1）显示本机活动网卡的收发速率，包含局域网流量。连接检查（⌘2）列出 11 项结果。按 ⌘0 查看服务器安全、日志、断线恢复、检查浏览器和复测 DNS。按 ⌘6 查看 WebRTC 拦截和本机 WebKit 的浏览器信息。实心星表示本轮全部通过，空心星表示尚未放行。在深蓝横幅内移动鼠标，孩子会看向光标。点月亮船或按 ⌘3 跟他们打招呼。⌘7 添加文件规则并受管启动 ChatGPT 或 Claude。点左上角图标可以重看星云开场。\n\n「工作目录」下方的两张票可打开网易云音乐或 QQ 音乐。灰色票面表示应用已打开，金色声波表示正在跟拍。点「退出」会一并关闭该播放器的后台进程。右键点路径插画或打开「音乐律动」菜单，可以调节强度、指定播放器或无声预览。按 ⌘4 开关。主拍稳定后每拍跳一次，默认提前 160 毫秒起势，最高点对准鼓点。未锁定时轻摇。弦乐等持续音带动背景笔触。「节拍对齐」显示每拍时长。切页、切换应用或最小化后继续跟拍、记录网速。关窗口停止两项采样。首次跟随播放时请允许系统音频录制。\n\n按 ⌘8 查看定位隐私。落锁关闭系统定位服务，开锁停止守护，不主动开启定位。\n\n按 ⌘9 选择雨云首尔自动配置，或为已有服务器手动填写资料。自动模式会先核对主机指纹和服务器环境，授权后再切换受控网络。请先退出 Claude，关闭自动时区并设置目标时区。连接后先禁止直连，全部 11 项检查通过后放行。掉线时保持保护并重试。\n\n关闭窗口继续保护。主动断开或按 ⌘Q 时先保存工作，再确认并输入本机登录密码。程序会在保护下关闭 Claude 相关网页、桌面版、Claude Code 和子进程，必要时强制结束残留。复查失败不会切回直连。其他网页和登录资料保留。\n\n首次检查浏览器时，系统可能要求允许自动化。若面板打不开，可用安装包内的 Disconnect.command 恢复，也需要验证密码和清理。")
+    show("网络总览（⌘1）显示本机活动网卡的收发速率，包含局域网流量。连接检查（⌘2）列出 11 项结果。按 ⌘0 查看无线质量、服务器安全、日志、断线恢复、检查浏览器和复测 DNS。按 ⌘6 查看 WebRTC 拦截和本机 WebKit 的浏览器信息。实心星表示本轮全部通过，空心星表示尚未放行。在深蓝横幅内移动鼠标，孩子会看向光标。点月亮船或按 ⌘3 跟他们打招呼。⌘7 添加文件规则并受管启动 ChatGPT 或 Claude。点左上角图标可以重看星云开场。\n\n「工作目录」下方的两张票可打开网易云音乐或 QQ 音乐。灰色票面表示应用已打开，金色声波表示正在跟拍。点「退出」会一并关闭该播放器的后台进程。右键点路径插画或打开「音乐律动」菜单，可以调节强度、指定播放器或无声预览。按 ⌘4 开关。主拍稳定后每拍跳一次，默认提前 160 毫秒起势，最高点对准鼓点。未锁定时轻摇。弦乐等持续音带动背景笔触。「节拍对齐」显示每拍时长。切页、切换应用或最小化后继续跟拍、记录网速。关窗口停止两项采样。首次跟随播放时请允许系统音频录制。\n\n按 ⌘8 查看定位隐私。落锁关闭系统定位服务，开锁停止守护，不主动开启定位。\n\n按 ⌘9 选择雨云首尔自动配置，或为已有服务器手动填写资料。自动模式会先核对主机指纹和服务器环境，授权后再切换受控网络。请先退出 Claude，关闭自动时区并设置目标时区。连接后先禁止直连，全部 11 项检查通过后放行。掉线时保持保护并重试。\n\n关闭窗口继续保护。主动断开或按 ⌘Q 时先保存工作，再确认并输入本机登录密码。程序会在保护下关闭 Claude 相关网页、桌面版、Claude Code 和子进程，必要时强制结束残留。复查失败不会切回直连。其他网页和登录资料保留。\n\n首次检查浏览器时，系统可能要求允许自动化。若面板打不开，可用安装包内的 Disconnect.command 恢复，也需要验证密码和清理。")
  }
  func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
     if allowExit || CommandLine.arguments.contains("--capture"){return .terminateNow}
@@ -969,6 +969,12 @@ if CommandLine.arguments.count==2 && CommandLine.arguments[1]=="--check-server-s
     guard verified(v),let result=SoloServerStats.read(v) else{print("no current server observation");exit(1)}
     print("key session, monitor available; mac \(result["mac"]) admin \(result["admin"]) errors \(result["errors"])")
     exit(0)
+}
+if CommandLine.arguments.count==2 && CommandLine.arguments[1]=="--check-quality" {
+    let status=trustedStatus()
+    if let x=RadioObservation.current(){print(x.rates+" · "+x.counts)}else{print("no recent wireless samples")}
+    if verified(status),let stats=LinkReading.current(status){print(stats.summary);exit(0)}
+    print("control socket measurements unavailable");exit(1)
 }
 if CommandLine.arguments.count==2 && CommandLine.arguments[1]=="--check-journal" {
     guard let rows=SecurityEvent.decode(PanelLink.securityHistory()) else{print("journal unavailable");exit(1)}

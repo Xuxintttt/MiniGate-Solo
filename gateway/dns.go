@@ -18,7 +18,7 @@ import (
 )
 
 // The pairing protocol and installed Mac guard are still compatible with 2.1.0.
-const controllerBuild = "4.7.3"
+const controllerBuild = "4.7.4"
 const ptrControl = "1.1.1.1.in-addr.arpa."
 const udpDNSLimit uint16 = 1232
 
@@ -107,6 +107,9 @@ func diagnosticQuestion(q dns.Question) bool {
 // Reconstruct the wire from a single question. Do not copy the device's EDNS
 // options, client subnet, cookies, resolver flags, additional RRs or request ID.
 func (g *relay) dnsExchange(ctx context.Context, q dns.Question, permit func() bool) (*dns.Msg, error) {
+	return g.exchangeMeasured(ctx, q, permit, nil)
+}
+func (g *relay) exchangeMeasured(ctx context.Context, q dns.Question, permit func() bool, detail *checkSample) (*dns.Msg, error) {
 	if !allowedQuestion(q) || q.Qtype == dns.TypeAAAA {
 		return nil, net.ErrClosed
 	}
@@ -121,9 +124,24 @@ func (g *relay) dnsExchange(ctx context.Context, q dns.Question, permit func() b
 		if ctx.Err() != nil || g.ctx.Err() != nil || !permit() {
 			return nil, net.ErrClosed
 		}
+		if detail != nil && i > 0 {
+			g.controlRetries.Add(1)
+		}
+		began := time.Now()
 		attempt, cancel := context.WithTimeout(ctx, 4200*time.Millisecond)
-		response, retry, e := g.dnsPost(attempt, wire, q)
+		response, retry, e := g.dnsPost(attempt, wire, q, detail)
+		expired := attempt.Err()
 		cancel()
+		if detail != nil {
+			detail.attempt(began)
+		}
+		if e == nil && expired != nil {
+			e = expired
+			retry = false // An actual (late) response is terminal, never replay a response code.
+			if detail != nil {
+				detail.Reason = transportKind(e)
+			}
+		}
 		if ctx.Err() != nil || g.ctx.Err() != nil || !permit() {
 			return nil, net.ErrClosed
 		}
@@ -145,7 +163,10 @@ func (g *relay) dnsExchange(ctx context.Context, q dns.Question, permit func() b
 	return nil, net.ErrClosed
 }
 
-func (g *relay) dnsPost(ctx context.Context, wire []byte, q dns.Question) (*dns.Msg, bool, error) {
+func (g *relay) dnsPost(ctx context.Context, wire []byte, q dns.Question, detail *checkSample) (*dns.Msg, bool, error) {
+	if detail != nil {
+		detail.Reason = "invalid"
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, resolverURL, bytes.NewReader(wire))
 	if err != nil {
 		return nil, false, net.ErrClosed
@@ -154,16 +175,25 @@ func (g *relay) dnsPost(ctx context.Context, wire []byte, q dns.Question) (*dns.
 	req.Header.Set("Accept", "application/dns-message")
 	r, err := g.tr.RoundTrip(req)
 	if err != nil {
+		if detail != nil {
+			detail.Reason = transportKind(err)
+		}
 		return nil, transientTransport(err), net.ErrClosed
 	}
 	defer r.Body.Close()
 	media, _, me := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if r.StatusCode != 200 || me != nil || media != "application/dns-message" {
+		if detail != nil {
+			detail.Reason = "http"
+		}
 		return nil, r.StatusCode >= 500 && r.StatusCode <= 599, net.ErrClosed
 	}
 	raw, e := io.ReadAll(io.LimitReader(r.Body, 65536))
 	var reply dns.Msg
 	if e != nil {
+		if detail != nil {
+			detail.Reason = transportKind(e)
+		}
 		return nil, transientTransport(e), net.ErrClosed
 	}
 	if len(raw) > 65535 || len(raw) < 12 || binary.BigEndian.Uint16(raw[4:6]) != 1 || reply.Unpack(raw) != nil ||
@@ -171,6 +201,9 @@ func (g *relay) dnsPost(ctx context.Context, wire []byte, q dns.Question) (*dns.
 		len(reply.Question) != 1 || reply.Question[0].Qtype != q.Qtype || reply.Question[0].Qclass != q.Qclass ||
 		!strings.EqualFold(reply.Question[0].Name, q.Name) {
 		return nil, false, net.ErrClosed
+	}
+	if detail != nil {
+		detail.Reason = ""
 	}
 	return &reply, false, nil
 }
@@ -403,6 +436,24 @@ func (g *relay) dnsReply(raw []byte, tcp bool) []byte {
 	}
 	purpose := diagnosticQuestion(q)
 	permit := func() bool { return g.authorized(purpose) }
+	var detail *checkSample
+	budget := replyBudget(q)
+	if budget == controlReplyBudget {
+		target := "ns"
+		if q.Qtype == dns.TypePTR {
+			target = "ptr"
+		}
+		slot := g.controls.Load().slot(target)
+		if slot == nil {
+			budget = dnsReplyBudget
+		}
+		if slot != nil {
+			detail = &checkSample{Target: target}
+			slot.begin()
+			began := time.Now()
+			defer func() { slot.finish(*detail, began) }()
+		}
+	}
 	deny := func(code int) []byte {
 		r.Answer = nil
 		r.Ns = nil
@@ -413,6 +464,9 @@ func (g *relay) dnsReply(raw []byte, tcp bool) []byte {
 		return packDNS(r, limit, tcp)
 	}
 	if !permit() {
+		if detail != nil {
+			detail.Reason = "permit"
+		}
 		g.FaultDNS.Add(1)
 		return deny(dns.RcodeServerFailure)
 	}
@@ -423,10 +477,19 @@ func (g *relay) dnsReply(raw []byte, tcp bool) []byte {
 	if q.Qtype == dns.TypeAAAA {
 		return packDNS(r, limit, tcp)
 	}
-	ctx, cancel := context.WithTimeout(g.ctx, dnsReplyBudget)
+	ctx, cancel := context.WithTimeout(g.ctx, budget)
 	defer cancel()
-	upstream, e := g.dnsExchange(ctx, q, permit)
+	upstream, e := g.exchangeMeasured(ctx, q, permit, detail)
 	if e != nil || ctx.Err() != nil || !permit() {
+		if detail != nil {
+			if !permit() {
+				detail.Reason = "permit"
+			} else if ctx.Err() != nil {
+				detail.Reason = transportKind(ctx.Err())
+			} else if detail.Reason == "" {
+				detail.Reason = "unknown"
+			}
+		}
 		if !permit() {
 			g.lostPermit.Add(1)
 		} else {
@@ -446,6 +509,9 @@ func (g *relay) dnsReply(raw []byte, tcp bool) []byte {
 			g.dnsNX.Add(1)
 		}
 	case dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeFormatError, dns.RcodeNotImplemented:
+		if detail != nil && upstream.Rcode == dns.RcodeServerFailure {
+			detail.Reason = "upstream"
+		}
 		r.Rcode = upstream.Rcode
 		g.dnsFail.Add(1)
 		if opt := upstream.IsEdns0(); opt != nil {
@@ -467,6 +533,13 @@ func (g *relay) dnsReply(raw []byte, tcp bool) []byte {
 	}
 	b := packDNS(r, limit, tcp)
 	if !permit() || ctx.Err() != nil {
+		if detail != nil {
+			if !permit() {
+				detail.Reason = "permit"
+			} else {
+				detail.Reason = transportKind(ctx.Err())
+			}
+		}
 		g.lostPermit.Add(1)
 		r.Truncated = false
 		return deny(dns.RcodeServerFailure)

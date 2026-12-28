@@ -103,7 +103,7 @@ func (g *relay) snapshot() map[string]any {
 	if open {
 		observed = g.observed
 	}
-	return map[string]any{"serverSecurity": g.readSecurity(), "version": version, "build": controllerBuild, "relayPID": os.Getpid(), "instance": fmt.Sprint(g.start.UnixNano()), "dnsSample": g.browserProof(open), "dnsObservation": g.reverseStatus, "dnsFailed": g.dnsFail.Load(), "dnsEDE22": g.dnsNoAuthority.Load(), "dnsRefused": g.dnsRefused.Load(), "dnsNX": g.dnsNX.Load(), "external": g.cfg.Mode != "standard", "checked": et, "active": x.Active || g.activeFlows.Load() > 0, "serial": x.Serial, "events": x.Events, "interval": int(g.interval().Seconds()), "stage": g.phase, "open": open, "beat": true, "time": time.Now().Unix(), "last": g.last, "until": g.until.Load() / 1000,
+	return map[string]any{"link": g.link.Load(), "sshMS": g.handshakeMS, "dnsControlRetries": g.controlRetries.Load(), "stagger": g.stagger.Load(), "serverSecurity": g.readSecurity(), "version": version, "build": controllerBuild, "relayPID": os.Getpid(), "instance": fmt.Sprint(g.start.UnixNano()), "dnsSample": g.browserProof(open), "dnsObservation": g.reverseStatus, "dnsFailed": g.dnsFail.Load(), "dnsEDE22": g.dnsNoAuthority.Load(), "dnsRefused": g.dnsRefused.Load(), "dnsNX": g.dnsNX.Load(), "external": g.cfg.Mode != "standard", "checked": et, "active": x.Active || g.activeFlows.Load() > 0, "serial": x.Serial, "events": x.Events, "interval": int(g.interval().Seconds()), "stage": g.phase, "open": open, "beat": true, "time": time.Now().Unix(), "last": g.last, "until": g.until.Load() / 1000,
 		"description": observed.description, "country": observed.country, "zone": observed.zone, "language": observed.language, "exitMasked": observed.maskedIP,
 		"probeRetries": g.SampleRetry.Load(), "probeRecoveries": g.SampleRecovered.Load(), "dataConnectRetries": g.DataConnectRetry.Load(), "dataDialFailures": g.DataDialErrors.Load(),
 		"dnsRefreshes": g.dnsRefreshes.Load(), "dnsRecoveries": g.dnsRecoveries.Load(),
@@ -254,6 +254,7 @@ func (g *relay) verify(initial bool) error {
 		stage = "仅检测通道开放 · 执行 11 项检查"
 		g.mode.Store(checking)
 	}
+	g.planChecks(initial)
 	g.stage(stage)
 	before := g.readLocal()
 	ctx, cancel := context.WithTimeout(g.ctx, verificationBudget)
@@ -276,10 +277,24 @@ func (g *relay) verify(initial bool) error {
 	pc := g.Proxy.Load()
 	flows := g.Flows.Load()
 	go func() { results <- part{err: trustedMac(ctx, g.cfg)} }()
-	go func() { country, e := g.region(ctx); results <- part{country: country, err: e} }()
+	go func() {
+		if err := g.startCheck(ctx, 1); err != nil {
+			results <- part{err: err}
+			return
+		}
+		country, e := g.region(ctx)
+		results <- part{country: country, err: e}
+	}()
 	go func() { results <- part{err: g.cfg.serverProof(ctx, g.up)} }()
-	for _, h := range []string{"api.ipify.org", "api64.ipify.org"} {
-		go func() { _, e := g.ownProbe(ctx, h); results <- part{err: e} }()
+	for i, h := range []string{"api.ipify.org", "api64.ipify.org"} {
+		go func() {
+			if err := g.startCheck(ctx, i+2); err != nil {
+				results <- part{err: err}
+				return
+			}
+			_, e := g.ownProbe(ctx, h)
+			results <- part{err: e}
+		}()
 	}
 	go func() { o, e := g.guest(ctx, mode); results <- part{o: o, err: e} }()
 	var o observation
@@ -304,8 +319,16 @@ func (g *relay) verify(initial bool) error {
 			}
 		}
 	}
+	if e := o.Web.pageFailure("web"); e != nil {
+		return e
+	}
 	if e := g.finalObservation(ctx, before, o); e != nil {
 		return e
+	}
+	if !initial {
+		if e := o.Comparison.pageFailure("compare"); e != nil {
+			return e
+		}
 	}
 	if country == "" || country != g.cfg.Country {
 		return errors.New("出口国家或地区与保存值不符")
@@ -389,6 +412,7 @@ func (g *relay) verify(initial bool) error {
 	g.mode.Store(opened)
 	g.state.Unlock()
 	g.refreshReverse()
+	g.recordLink()
 	g.stage("整机已放行 · 固定 IPv4")
 	return nil
 }

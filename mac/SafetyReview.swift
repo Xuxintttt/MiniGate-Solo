@@ -147,7 +147,52 @@ enum BrowserDNS {
     }
 }
 
+struct RadioObservation: Decodable,Equatable {
+    let signal,rate,receive,failed,resend,frames,samples,age:Int
+    static func current()->Self? {
+        let policy="/Library/MiniGateSolo/policy.py"
+        guard ownedFile(policy) else{return nil}
+        let (ok,raw)=runLocal("/usr/bin/python3",["-I","-B",policy,"--wifi-summary"])
+        guard ok,raw.utf8.count<=512,let x=try? JSONDecoder().decode(Self.self,from:Data(raw.utf8)),x.valid else{return nil}
+        return x
+    }
+    var valid:Bool {(-120 ... -1).contains(signal) && (1...6).contains(samples) && (0...30).contains(age) &&
+        [rate,receive].allSatisfy{(0...100000).contains($0)} && [frames,resend,failed].allSatisfy{(0...10000000).contains($0)}}
+    var rates:String {String(format:"发送 %.1f  ·  接收 %.1f Mbps",Double(rate)/10,Double(receive)/10)}
+    var counts:String {"信号 \(signal) dBm   ·   重传 \(resend) 次   ·   发送失败 \(failed) 次"}
+    var warning:Bool {samples>=2 && frames>=4 && (failed>=4 || (rate<=120 && resend>=8))}
+}
+
+struct LinkReading:Equatable {
+    let rtt,retrans,ssh,retries:Int
+    let stagger:Bool
+    static func current(_ status:[String:Any])->Self?{
+        guard let s=status["link"] as? [String:Int],let r=s["RTT"],let n=s["Retrans"],
+              let a=status["sshMS"] as? Int, let retries=status["dnsControlRetries"] as? Int,
+              (0...600000).contains(r),n>=0,(0...60000).contains(a),retries>=0 else{return nil}
+        return Self(rtt:r,retrans:n,ssh:a,retries:retries,stagger:status["stagger"] as? Bool == true)
+    }
+    var summary:String {"主通道 RTT \(rtt) ms   ·   TCP 累计重传 \(retrans) 次\nSSH 握手 \(ssh) ms   ·   DNS 对照补试 \(retries) 次"}
+}
+
 final class SafetyReview:ObservableObject {
+    @Published var radio:RadioObservation?
+    @Published var link:LinkReading?
+    @Published var measuring=false
+    @Published var radioTime=""
+    private var lastRadio=Date.distantPast
+    func sampleRadio(){
+        guard !measuring,Date().timeIntervalSince(lastRadio)>20 else{return}
+        lastRadio=Date();measuring=true
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let x=RadioObservation.current()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else{return}
+                self.radio=x;self.measuring=false
+                self.radioTime=Date().addingTimeInterval(-Double(x?.age ?? 0)).formatted(date:.omitted,time:.standard)
+            }
+        }
+    }
     private var win:NSWindow?
     private var timer:Timer?
     @Published var issues=false
@@ -187,6 +232,9 @@ final class SafetyReview:ObservableObject {
         let current=BrowserDNS.session(status)
         let on=current != nil
         let stats=on ? SoloServerStats.read(status):nil
+        let sampled=on ? LinkReading.current(status):nil
+        if link != sampled{link=sampled}
+        if !showEvents{sampleRadio()}
         if security != stats {security=stats}
         let next=RecoveryReport.current()?.describe(session:current) ?? (controlPresent() ? "正在等待本轮独立核验。" : "启用保护后显示最近一次中断和重新放行用时。")
         if active != on{active=on}
@@ -264,6 +312,24 @@ struct SafetyView:View {
                     Button("查看安全日志"){model.showEvents=true;model.loadEvents()}
                     Text("用时从系统发现中断算起。主动恢复直连和意外断线是两种操作。").font(.callout).foregroundStyle(.secondary)
                 }
+                section("无线与主通道","waveform.path.ecg"){
+                    if let x=model.radio {
+                        Text(x.rates).font(.body.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
+                        Text(x.counts).font(.callout.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
+                        if x.warning {
+                            Label("无线重传或发送失败较多。请检查热点位置，或对比 5 GHz 频段。",systemImage:"wifi.exclamationmark").font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+                        }
+                        Text("本地 Wi-Fi 速率及每采样计数的中位数 · 最近 \(x.samples) 个样本 · \(model.radioTime)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    } else {
+                        Text(model.measuring ? "正在读取无线质量…" : "当前没有可用的近期 Wi-Fi 样本。").font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let d=model.link {
+                        Divider()
+                        Text(d.summary).font(.callout.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
+                        if d.stagger {Text("本轮已错开出口探测，全部核验条件保持不变。").font(.caption).foregroundStyle(.secondary)}
+                    }
+                    Text("仅作诊断。无线速率不代表蜂窝网速，未取到样本时不推断原因。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 section("服务器安全","lock.shield"){
                     if let data=model.security { SoloServerSummary(stat:data) }
                     else {
@@ -302,8 +368,23 @@ struct SecurityEvent: Decodable, Equatable {
     let code:String, at:Int, wifi:String, filter:String
     let ms,tcp,ssh,first,rx,tx,retry:Int?
     let pin:Bool?
+    let budget,keyms,rtt,retr,sent,tries,checkms,a1,an:Int?
+    let target,issue:String?
+    let signal,rate,receive,resend,failed,frames,samples,age:Int?
+    static let targets=["ns":"DNS NS","ptr":"DNS PTR","ip4":"IPv4 出口对照","dual":"双栈站点出口对照","region":"地区对照","web":"WebKit 出口页","compare":"WebKit 对照页"]
+    static let reasons=["timeout":"本地等待超时","tls":"TLS 核验失败","transport":"传输中断","upstream":"上游返回 SERVFAIL","command":"对照进程未完成","permit":"许可失效","invalid":"响应无效","http":"HTTP 状态或格式异常","cancelled":"已取消","unknown":"原因待核对","evidence":"本轮隧道证据不足","record":"缺少有效记录","rcode":"解析状态异常","validation":"核验未通过"]
+    var radio:RadioObservation?{
+        guard let signal,let rate,let receive,let resend,let failed,let frames,let samples,let age else{return nil}
+        let x=RadioObservation(signal:signal,rate:rate,receive:receive,failed:failed,resend:resend,frames:frames,samples:samples,age:age)
+        return x.valid ? x:nil
+    }
+    var safe:Bool {
+        guard code != "radio" || radio != nil else{return false}
+        guard (target==nil && issue==nil) || (Self.targets[target ?? ""] != nil && Self.reasons[issue ?? ""] != nil) else{return false}
+        return [budget,keyms,rtt,retr,sent,tries,checkms,a1,an].allSatisfy{($0 ?? 0) >= -1 && ($0 ?? 0)<1099511627776}
+    }
     static let names:[String:String] = [
-        "requested":"已请求建立受保护连接","locked":"守护已加载拒绝规则",
+        "radio":"Wi-Fi 质量快照","requested":"已请求建立受保护连接","locked":"守护已加载拒绝规则",
         "wifi_down":"等待 Wi-Fi 链路或受控地址","wifi_up":"受控网络地址恢复","wifi_change":"发起换网或重新取址",
         "dhcp_auto":"本地链路连续异常，自动重新取址",
         "dhcp_start":"正在获取局域网地址","dhcp_ok":"取址完成，等待核验","dhcp_failed":"Wi-Fi 取址失败或配置不符合要求",
@@ -322,6 +403,12 @@ struct SecurityEvent: Decodable, Equatable {
     ]
     static let failures = ["timeout":"超时","reset":"被重置","refused":"被拒绝","eof":"对端提前关闭","other":"失败"]
     var title:String {
+        if let target,let issue,let t=Self.targets[target],let r=Self.reasons[issue]{return t+" · "+r}
+        if code=="ssh_timeout"{
+            if pin==true{return "SSH 握手超时 · 已核对主机指纹"}
+            if first == -1{return "SSH 握手超时 · 未收到首字节"}
+            if let first,first>=0{return "SSH 握手超时 · 已收到响应，尚未核对指纹"}
+        }
         if let label=Self.names[code] {return label}
         let bits=code.split(separator:"_")
         if bits.count==2,let cause=Self.failures[String(bits[1])] {
@@ -330,9 +417,10 @@ struct SecurityEvent: Decodable, Equatable {
         }
         return "未分类事件"
     }
-    var normal:Bool {["opened","restored","requested","locked","dhcp_ok","dhcp_start","recheck","daily"].contains(code)}
+    var normal:Bool {if code=="radio"{return radio?.warning != true};return ["opened","restored","requested","locked","dhcp_ok","dhcp_start","recheck","daily"].contains(code)}
     var timeText:String {Date(timeIntervalSince1970:TimeInterval(at)).formatted(date:.abbreviated,time:.standard)}
     var line:String {
+        if let x=radio {return x.rates+"   ·   "+x.counts}
         var info=[["blocked":"已核对阻断规则","checked":"11 项通过","direct":"已恢复直连"][filter] ?? "未确认过滤状态"]
         if wifi=="up"{info.append("Wi-Fi 接口活跃")}else if wifi=="down"{info.append("Wi-Fi 未连接")}
         if let ms,ms>0{info.append(String(format:"恢复 %.1f 秒",Double(ms)/1000))}
@@ -340,19 +428,26 @@ struct SecurityEvent: Decodable, Equatable {
         return info.joined(separator:"  ·  ")
     }
     var measure:String {
+        if let x=radio {return "近 \(x.samples) 个无线样本的中位数"+(x.warning ? " · 无线重传或失败较多":"")}
         var text=[String]()
+        if let tries,let checkms{
+            text.append("对照 \(tries) 次 · 共 \(checkms) ms")
+            if tries>1,let a1,let an{text.append("首轮 \(a1) ms / 末轮 \(an) ms")}
+        }
         if let tcp,tcp>=0{text.append("TCP \(tcp) ms")}
         if let ssh,ssh>=0{
             text.append("SSH \(ssh) ms")
             if let first{text.append(first>=0 ? "首字节 \(first) ms":"未收到首字节")}
             if let rx,let tx{text.append("握手收 \(rx) B / 发 \(tx) B")}
-            if pin==true{text.append("已核对指纹")}
+            if let keyms,keyms>=0, pin==true{text.append("指纹 \(keyms) ms")}else if pin==true{text.append("已核对指纹")}
+            if let budget,budget>0{text.append("握手上限 \(budget) ms")}
         }
+        if let rtt,let retr{text.append("主通道 RTT \(rtt) ms · TCP 累计重传 \(retr) 次")}
         return text.joined(separator:"  ·  ")
     }
     static func decode(_ data:Data?)->[Self]? {
         guard let data,data.count<=96*1024,let list=try? JSONDecoder().decode([Self].self,from:data),list.count<=300,
-              list.allSatisfy({$0.at>0 && $0.at<32503680000 && $0.code.count<32 &&
+              list.allSatisfy({$0.safe && $0.at>0 && $0.at<32503680000 && $0.code.count<32 &&
                 ["up","down","unknown"].contains($0.wifi) && ["blocked","checked","unknown","direct"].contains($0.filter) &&
                 [$0.tcp,$0.ssh,$0.ms,$0.first,$0.rx,$0.tx,$0.retry].allSatisfy({($0 ?? 0) >= -1 && ($0 ?? 0)<1099511627776})})
         else{return nil}
