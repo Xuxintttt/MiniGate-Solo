@@ -10,6 +10,11 @@
 #include <errno.h>
 #include <string.h>
 #include <fcntl.h>
+#include <dlfcn.h>
+#include <libproc.h>
+#include <spawn.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 int mg_member(pid_t pid,int app) {
     if(pid<=0 || (app!=0 && app!=1))return -1;
@@ -21,6 +26,59 @@ int mg_member(pid_t pid,int app) {
     if(count<1 || count>NGROUPS)return -1;
     for(int i=0;i<count;i++)if(info.kp_eproc.e_ucred.cr_groups[i]==mg_tag(getuid(),app))return 1;
     return 0;
+}
+// A managed app needs its own TCC identity. These Darwin functions are not
+// public SDK API. A missing symbol must never trigger an unlabelled launch.
+typedef int (*set_responsibility_t)(posix_spawnattr_t *, int);
+typedef pid_t (*get_responsibility_t)(pid_t);
+int mg_own_responsibility(pid_t pid) {
+    get_responsibility_t owner=dlsym(RTLD_DEFAULT,"responsibility_get_pid_responsible_for_pid");
+    return pid>1 && owner && owner(pid)==pid;
+}
+pid_t mg_launch_app(int app,const char *work,char *const argv[],char *const envp[]) {
+    if((app!=0 && app!=1) || getuid()<501 || geteuid()!=getuid() ||
+       mg_member(getpid(),app)!=1 || mg_member(getpid(),1-app)!=0 ||
+       !work || work[0]!='/' || !argv || !argv[0] || argv[0][0]!='/' || !envp)return -1;
+    set_responsibility_t setOwner=dlsym(RTLD_DEFAULT,"responsibility_spawnattrs_setdisclaim");
+    if(!setOwner || !dlsym(RTLD_DEFAULT,"responsibility_get_pid_responsible_for_pid"))return -1;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t io;
+    if(posix_spawnattr_init(&attr))return -1;
+    if(posix_spawn_file_actions_init(&io)){posix_spawnattr_destroy(&attr);return -1;}
+    pid_t pid=-1;
+    sigset_t mask,defaults;
+    sigemptyset(&mask);sigemptyset(&defaults);sigaddset(&defaults,SIGPIPE);
+    int err=posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT |
+        POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETPGROUP |
+        POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    if(!err)err=posix_spawnattr_setpgroup(&attr,0);
+    if(!err)err=posix_spawnattr_setsigmask(&attr,&mask);
+    if(!err)err=posix_spawnattr_setsigdefault(&attr,&defaults);
+    if(!err)err=setOwner(&attr,1);
+    if(!err){
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if(__builtin_available(macOS 26.0,*))err=posix_spawn_file_actions_addchdir(&io,work);
+        else
+#endif
+        err=posix_spawn_file_actions_addchdir_np(&io,work);
+    }
+    for(int fd=0;fd<3 && !err;fd++)
+        err=posix_spawn_file_actions_addopen(&io,fd,"/dev/null",fd ? O_WRONLY : O_RDONLY,0);
+    if(!err)err=posix_spawn(&pid,argv[0],&io,&attr,argv,envp);
+    posix_spawn_file_actions_destroy(&io);
+    posix_spawnattr_destroy(&attr);
+    if(err || pid<=1)return -1;
+    // Only the just-created, still suspended child is eligible. No application
+    // code runs until the executable, both groups, and responsibility agree.
+    char path[PROC_PIDPATHINFO_MAXSIZE]={0};
+    if(proc_pidpath(pid,path,sizeof(path))<=0 || strcmp(path,argv[0]) ||
+       mg_member(pid,app)!=1 || mg_member(pid,1-app)!=0 ||
+       !mg_own_responsibility(pid) || kill(pid,SIGCONT)){
+        kill(pid,SIGKILL);
+        while(waitpid(pid,NULL,0)<0 && errno==EINTR){}
+        return -1;
+    }
+    return pid;
 }
 static int tag_uuid(int app,uuid_t key) {
     if(getuid()<501 || getuid()>1000000 || (app!=0 && app!=1))return -1;

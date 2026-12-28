@@ -60,7 +60,8 @@ func ownedFile(_ path:String)->Bool{
 }
 func trustedStatus()->[String:Any]{
  guard ownedFile(statusPath),let b=try? Data(contentsOf:URL(fileURLWithPath:statusPath)),let o=try? JSONSerialization.jsonObject(with:b) as? [String:Any],let t=o["time"] as? Int,abs(Int(Date().timeIntervalSince1970)-t)<7 else{return [:]}
- if o["open"] as? Bool==true && o["build"] as? String=="4.7.0" {
+ if o["open"] as? Bool==true {
+    guard let build=o["build"] as? String, ["4.7.0","4.7.2","4.7.3"].contains(build) else{return [:]}
     guard let pid=(o["relayPID"] as? NSNumber)?.int32Value, pid>1, (kill(pid,0)==0 || errno==EPERM), !ownedFile(solo+"/recheck") else{return [:]}
  }
  return o
@@ -247,7 +248,7 @@ final class Gate:NSObject,NSApplicationDelegate,NSWindowDelegate,WKNavigationDel
   logo.imageScaling = .scaleProportionallyUpOrDown;fixed(logo,38);logo.heightAnchor.constraint(equalToConstant:38).isActive=true
   let title=label(brand,19,.bold)
   help=actionButton("",self,#selector(explain),.help,32,.help);help.toolTip="切换说明与本机恢复"
-  let version=label(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "4.7.0",12,.semibold,gray)
+  let version=label(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "4.7.3",12,.semibold,gray)
   let access=actionButton("文件保护",self,#selector(fileSettings),.lock,96)
   access.toolTip="文件权限与受管应用  ⌘7"
   let mast=h([logo,title,version,pad(),access,orbit,statusBadge,help],8)
@@ -839,7 +840,7 @@ final class Gate:NSObject,NSApplicationDelegate,NSWindowDelegate,WKNavigationDel
     else if ip.isEmpty || ip != lan["mac"] as? String {note="地址正在更新或尚未通过核对，请稍后再试。"}
     else if let peer=lan["peer"] as? String,!peer.isEmpty {note="已允许 Windows  "+peer+"  访问这台 Mac。"}
     else {note="等待已登记的 Windows。请从同一 Wi-Fi 连接上方地址，首次识别可能需要几秒。"}
-    alert.informativeText=config["LanBinding"] == nil ? note+"\n\n新机安装不会开启远程登录或屏幕共享，也不会复制其他电脑的配对。自动换网取址需另行配对。" : note+"\n\nSSH 使用端口 22，屏幕共享使用端口 5900。已配对的 VNC C++ 2.1 会自动查找本机，其他客户端可复制地址。登录仍需 Mac 账户授权。\n\n换 Wi-Fi 后会尝试自动取址。若仍显示旧地址，请点「重新取址」。取址会短暂中断连接，全程保留网络保护，之后重新核验 11 项。"
+    alert.informativeText=config["LanBinding"] == nil ? note+"\n\n新机安装不会开启远程登录或屏幕共享，也不会复制其他电脑的配对。自动换网取址需另行配对。" : note+"\n\nSSH 使用端口 22，屏幕共享使用端口 5900。已配对的 VNC C++ 2.1 会自动查找本机，其他客户端可复制地址。登录仍需 Mac 账户授权。\n\n换网或同名热点连续出现地址、路由异常时，会尝试自动取址。按 ⌘0 查看安全日志。若仍显示旧地址，可点「重新取址」。取址时保留保护，短暂中断连接，之后重新核验 11 项。"
     alert.addButton(withTitle:"完成")
     alert.addButton(withTitle:"复制 Mac 地址").isEnabled = !ip.isEmpty
     let renew=alert.addButton(withTitle:"重新取址…")

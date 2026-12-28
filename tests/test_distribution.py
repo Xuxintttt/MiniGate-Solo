@@ -2,6 +2,8 @@
 import io
 import os
 import json
+import plistlib
+import re
 import struct
 from pathlib import Path
 import runpy
@@ -46,6 +48,21 @@ def fixture(path):
 
 
 class Release(unittest.TestCase):
+    def test_versions_match(self):
+        text=lambda name:(SOURCE/name).read_text(encoding='utf-8')
+        info=plistlib.loads((SOURCE/'mac/Info.plist').read_bytes())
+        version=info['CFBundleShortVersionString']
+        self.assertEqual(info['CFBundleVersion'].split('.')[0],version.replace('.',''))
+        self.assertEqual(app['VERSION'],version)
+        self.assertIn('const controllerBuild = "'+version+'"',text('gateway/dns.go'))
+        allowed=re.search(r'\[("[0-9.]+".*?)\]\.contains\(build\)',text('mac/App.swift'))
+        self.assertIsNotNone(allowed)
+        self.assertIn(version,json.loads('['+allowed[1]+']'))
+        for name in ('README.md','PANEL.md','LOCATION.md','FILE-GUARD.md'):
+            self.assertIn('MiniGate Solo '+version,text(name).splitlines()[0])
+        self.assertIn('MiniGate Solo '+version,text('tools/diagnose.command'))
+        self.assertIn('MiniGate Solo '+version,dist['GUIDE'])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

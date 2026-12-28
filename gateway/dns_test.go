@@ -353,6 +353,12 @@ func TestReverseObservation(t *testing.T) {
 		}
 	}
 }
+
+// The old combined answer fixture is also checked as two independent results.
+func controlAnswers(text string) bool {
+	rows := strings.Split(strings.TrimSpace(text), "\n")
+	return len(rows) == 2 && controlRecord(rows[0], "example.com.", "NS") && controlRecord(rows[1], ptrControl, "PTR")
+}
 func TestResolverCheckOnly(t *testing.T) {
 	g := testRelay(t, func(_ *relay, q *dns.Msg) *dns.Msg {
 		if q.Question[0].Qtype == dns.TypeNS {

@@ -52,6 +52,55 @@ def neighbor(d,adapter,raw):
     if len(candidates)!=1:return ''
     ip=candidates.pop()
     return ip if seen[ip]=={adapter} else ''
+def gateway_unresolved(m,raw):
+    """Consider an ARP cache miss only when the numeric table was readable."""
+    if not isinstance(raw,str) or len(raw)>1048576:return False
+    lines=raw.strip().splitlines()
+    if not lines:return False
+    header=lines[0].split()
+    if header[:3]==['Neighbor','Linklayer','Address']:header.pop(1)
+    if header[:5]!=['Neighbor','Address','Expire(O)','Expire(I)','Netif']:return False
+    rows=[]
+    for line in lines[1:]:
+        row=line.split()
+        if not row:continue
+        if len(row)<5:return False
+        try:ipaddress.IPv4Address(row[0])
+        except ValueError:return False
+        if row[0]==m['Gateway'] and row[4]==m['Nic']:rows.append(row)
+    if not rows:return True
+    if len(rows)!=1:return False
+    _,link,outgoing,incoming=rows[0][:4]
+    return link=='(incomplete)' or (bool(hardware(link)) and outgoing==incoming=='expired')
+
+class AutoLease:
+    """A hint to request protected DHCP, never a network grant. Monotonic seconds."""
+    def __init__(self):
+        self.after=0
+        self.reset()
+    def reset(self):
+        self.key=None
+        self.last=0
+        self.pending=False
+    def renewed(self,now):
+        self.reset()
+        self.after=now+60
+    def observe(self,key,reason,missing,now):
+        suspect=reason in ('address','route','unreachable') or (reason=='tcp_timeout' and missing is True)
+        if not key or not suspect or now<self.after:
+            self.reset()
+            return False
+        self.pending=self.key==key and self.last<=now<=self.last+45
+        self.key,self.last=key,now
+        return self.pending
+    def consume(self,key,now):
+        if not self.pending:return False
+        if not key or self.key!=key or not self.last<=now<=self.last+15:
+            self.reset()
+            return False
+        self.renewed(now)
+        return True
+
 def lan_definition(d,ip):
     if not d.get('LanBinding'):
         if ip:raise ValueError('missing pairing')
@@ -360,7 +409,7 @@ def break_reason(stage,exitcode,watch_down,stall,recheck,changing):
 
 # An observation is never an authorization. Keep a finite, fixed vocabulary
 # for local diagnosis. Do not copy arbitrary exception strings or network IDs.
-SECURITY_EVENTS=frozenset(('requested locked wifi_down wifi_up wifi_change dhcp_start dhcp_ok dhcp_failed '
+SECURITY_EVENTS=frozenset(('requested locked wifi_down wifi_up wifi_change dhcp_start dhcp_auto dhcp_ok dhcp_failed '
     'opened restored recheck wake guard relay timeout link cancelled local_config '
     'host_key auth_denied limit_hint unreachable ssh_heartbeat ssh_closed ssh_failure '
     'dns webrtc ipv6 firewall route identity exit server_policy profile clock proof '
@@ -384,8 +433,8 @@ def event_reason(stage,why,dial):
         ('daily',('24 小时已到',)),('wake',('系统唤醒，重新全检',)),('ssh_heartbeat',('SSH 通道失去响应',)),
         ('ssh_closed',('出口 SSH 已中断',)),('host_key',('公钥','指纹')),('auth_denied',('身份验证被拒绝',)),
         ('server_policy',('远端防火墙','服务器规则','服务器配置')),('firewall',('防火墙','PF ','过滤规则')),
-        ('webrtc',('WebRTC','STUN')),('ipv6',('IPv6',)),('dns',('DNS','解析','DoH')),
-        ('route',('路由','网卡','网络路径','网络位置','Wi-Fi')),('exit',('出口不一致','出口国家','出口地址','出口采样','出口核验')),
+        ('webrtc',('WebRTC','STUN')),('ipv6',('IPv6',)),('dns',('DNS','解析','DoH','公网 NS 或 PTR 对照')),
+        ('route',('路由','网卡','网络路径','网络位置','Wi-Fi')),('exit',('地区采样','出口不一致','出口国家','出口地址','出口采样','出口核验')),
         ('identity',('签名','完整性','本机组件')),('profile',('配置','凭据','钥匙串')),
         ('clock',('时钟','时区')),('guard',('守护',)),('timeout',('心跳','转发超时')),
         ('ssh_failure',('SSH',)),('proof',('核验','检查','证据'))]:

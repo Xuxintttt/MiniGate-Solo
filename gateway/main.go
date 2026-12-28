@@ -51,6 +51,20 @@ func (g *relay) watchProfile(interval time.Duration) {
 		}
 	}
 }
+
+// Leave the full 20-second verification window plus two seconds for ticker
+// granularity and scheduling. A switch to idle must not defer renewal of a
+// shorter active lease. This is scheduling only: verify owns both deadlines.
+const verificationBudget = 20 * time.Second
+const renewalLead = verificationBudget + 2*time.Second
+
+func (g *relay) renewalDue(now, completed time.Time) bool {
+	wallLeft := g.until.Load() - now.UnixMilli()
+	monoLeft := g.monoLease.Load() - now.Sub(g.start).Milliseconds()
+	return min(wallLeft, monoLeft) <= renewalLead.Milliseconds() ||
+		now.Sub(completed) >= g.interval()
+}
+
 func run(parent context.Context, c config) (err error) {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(context.Canceled)
@@ -117,7 +131,7 @@ func run(parent context.Context, c config) (err error) {
 	}
 	go g.warmClientDNS()
 	started := time.Now()
-	last := time.Now()
+	completed := started
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -128,13 +142,15 @@ func run(parent context.Context, c config) (err error) {
 			if time.Since(started) >= 24*time.Hour {
 				return errors.New("24 小时已到，重新全检")
 			}
-			if time.Since(last) < g.interval() {
+			if !g.renewalDue(time.Now(), completed) {
 				continue
 			}
-			last = time.Now()
 			if err = g.verify(false); err != nil {
 				return err
 			}
+			// A slow successful round has just provided fresh evidence. Do not
+			// immediately start a second round on a queued tick.
+			completed = time.Now()
 			logEvent("renew", g.snapshot())
 		}
 	}

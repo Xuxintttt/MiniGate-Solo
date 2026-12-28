@@ -17,7 +17,9 @@ def pick():
     return env
 class Security(unittest.TestCase):
     def test_reason(self):
-        mapping={'SSH 通道失去响应':'ssh_heartbeat','出口 SSH 已中断':'ssh_closed','WebRTC 探针未返回有效结果':'webrtc',
+        mapping={'公网 NS 或 PTR 对照未通过，保持断网':'dns','DNS NS 对照返回 SERVFAIL':'dns',
+            'DNS PTR 对照缺少本轮隧道证据':'dns','地区采样失败':'exit','地区采样 HTTP 状态异常 (503)':'exit',
+            '地区采样正文传输中断，重试仍未完成':'exit','SSH 通道失去响应':'ssh_heartbeat','出口 SSH 已中断':'ssh_closed','WebRTC 探针未返回有效结果':'webrtc',
             'DNS 解析或异常请求检查失败':'dns','Mac 系统检查未通过 · 防火墙':'firewall','服务器规则变化':'server_policy',
             'SSH 身份验证被拒绝':'auth_denied','公钥改变，拒绝连接':'host_key','出口不一致':'exit',
             '24 小时已到，重新全检':'daily','随机输入 not-a-valid-host':'link'}

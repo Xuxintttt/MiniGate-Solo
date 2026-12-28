@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Assemble an allowlisted 4.7.0 fresh-install directory, never an installed Mac."""
+"""Assemble an allowlisted 4.7.3 fresh-install directory, never an installed Mac."""
 from pathlib import Path
 import runpy
 import sys
@@ -9,7 +9,7 @@ SOURCE = TOOLS.parent
 INSTALL = runpy.run_path(str(TOOLS / 'first-install.py'))
 sha, require = INSTALL['sha'], INSTALL['require']
 
-GUIDE = """MiniGate Solo 4.7.0 · Apple 芯片 Mac 新机测试包
+GUIDE = """MiniGate Solo 4.7.3 · Apple 芯片 Mac 新机测试包
 
 准备
   先核对发布者另行提供的 ZIP SHA-256 和出处。本包采用本地临时签名，

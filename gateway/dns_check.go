@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,32 +14,117 @@ import (
 // the requested type on macOS and the corresponding server-side observation.
 // Only these public controls are allowed before the grant. Never challenge
 // against the actual ISP PTR or a third-party DNS-leak testing service.
-const controlCmd = "/usr/bin/env -i HOME=/var/empty PATH=/usr/bin:/bin /usr/bin/dig @" + dnsIP + " +nosearch +time=5 +tries=1 +noall +answer +noedns example.com. NS " + ptrControl + " PTR"
+// Keep the ordinary-user check alive for the relay's entire 7s DoH
+// budget, including the one existing upstream transport retry. One local
+// query per type. Both must prove a valid result under the original lease.
+const dnsReplyBudget = 7 * time.Second
+const controlSeconds = int(dnsReplyBudget/time.Second) + 1
 
-func controlAnswers(text string) bool {
-	var ns, ptr bool
-	for _, line := range strings.Split(text, "\n") {
-		parts := strings.Fields(line)
-		if len(parts) != 5 || parts[2] != "IN" || !strings.HasSuffix(parts[4], ".") || !dnsPublicName(parts[4], false) {
-			continue
-		}
-		if strings.EqualFold(parts[0], "example.com.") && parts[3] == "NS" {
-			ns = true
-		}
-		if strings.EqualFold(parts[0], ptrControl) && parts[3] == "PTR" {
-			ptr = true
-		}
-	}
-	return ns && ptr
+type controlQuery func(context.Context, machine, string, ...string) (string, error)
+
+type resolverControl struct {
+	name, kind string
+	count      func() int64
 }
 
 func (g *relay) proveResolver(ctx context.Context) error {
-	oldNS, oldPTR := g.ctrlNS.Load(), g.ctrlPTR.Load()
-	text, err := userCommand(ctx, g.cfg.Machine, "/usr/bin/dig", "@"+dnsIP, "+nosearch", "+time=5", "+tries=1", "+noall", "+answer", "+noedns", "example.com.", "NS", ptrControl, "PTR")
-	if err != nil || !controlAnswers(text) || g.ctrlNS.Load() <= oldNS || g.ctrlPTR.Load() <= oldPTR {
-		return errors.New("公网 NS 或 PTR 对照未通过，保持断网")
+	return g.checkControls(ctx, userCommand)
+}
+
+func controlStatus(output string) string {
+	status := ""
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.HasPrefix(line, ";; ->>HEADER<<-") {
+			continue
+		}
+		if status != "" {
+			return "INVALID"
+		}
+		fields := strings.Fields(line)
+		for i, word := range fields {
+			if word == "status:" && i+1 < len(fields) {
+				if status != "" {
+					return "INVALID"
+				}
+				status = strings.TrimSuffix(fields[i+1], ",")
+			}
+		}
+		if status == "" {
+			return "INVALID"
+		}
+	}
+	switch status {
+	case "NOERROR", "SERVFAIL", "NXDOMAIN", "REFUSED", "FORMERR", "NOTIMP":
+		return status
+	}
+	return "INVALID"
+}
+
+func (g *relay) checkControls(parent context.Context, query controlQuery) error {
+	if parent.Err() != nil || !g.authorized(true) {
+		return errors.New("DNS 对照开始前许可已失效")
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(controlSeconds+1)*time.Second)
+	defer cancel()
+	controls := []resolverControl{{"example.com.", "NS", g.ctrlNS.Load}, {ptrControl, "PTR", g.ctrlPTR.Load}}
+	finished := make(chan error, len(controls))
+	for _, c := range controls {
+		go func() {
+			before := c.count()
+			text, err := query(ctx, g.cfg.Machine, "/usr/bin/dig", "@"+dnsIP, "+nosearch", "+time="+strconv.Itoa(controlSeconds), "+tries=1", "+noall", "+comments", "+answer", "+noedns", c.name, c.kind)
+			failure := func(why string) error { return errors.New("DNS " + c.kind + " 对照" + why) }
+			switch code := controlStatus(text); {
+			case ctx.Err() != nil || !g.authorized(true):
+				finished <- failure("超时或原许可失效")
+			case err != nil:
+				finished <- failure("命令未完成")
+			case code != "NOERROR":
+				finished <- failure("返回 " + code)
+			case !controlRecord(text, c.name, c.kind):
+				finished <- failure("缺少有效记录")
+			case c.count() <= before:
+				finished <- failure("缺少本轮隧道证据")
+			default:
+				finished <- nil
+			}
+		}()
+	}
+	for range controls {
+		select {
+		case <-ctx.Done():
+			return errors.New("DNS 对照超时，未续期")
+		case <-g.ctx.Done():
+			return errors.New("DNS 对照期间网关中断")
+		case err := <-finished:
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if ctx.Err() != nil || !g.authorized(true) {
+		return errors.New("DNS 对照结束时原许可已失效")
 	}
 	return nil
+}
+
+func controlRecord(text, name, kind string) bool {
+	found := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, ";") {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) != 5 || !strings.EqualFold(parts[0], name) || parts[2] != "IN" ||
+			parts[3] != kind || !strings.HasSuffix(parts[4], ".") || !dnsPublicName(parts[4], false) {
+			return false
+		}
+		if _, err := strconv.ParseUint(parts[1], 10, 32); err != nil {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // Informational only. A missing provider record is distinct from an unhealthy

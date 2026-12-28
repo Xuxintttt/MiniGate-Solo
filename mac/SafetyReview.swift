@@ -305,6 +305,7 @@ struct SecurityEvent: Decodable, Equatable {
     static let names:[String:String] = [
         "requested":"已请求建立受保护连接","locked":"守护已加载拒绝规则",
         "wifi_down":"等待 Wi-Fi 链路或受控地址","wifi_up":"受控网络地址恢复","wifi_change":"发起换网或重新取址",
+        "dhcp_auto":"本地链路连续异常，自动重新取址",
         "dhcp_start":"正在获取局域网地址","dhcp_ok":"取址完成，等待核验","dhcp_failed":"Wi-Fi 取址失败或配置不符合要求",
         "opened":"首次通过 11 项核验","restored":"重新通过 11 项核验","recheck":"手动复查",
         "wake":"系统唤醒或时间发生变化","guard":"独立守护异常","relay":"转发进程异常退出","timeout":"本机心跳超时",

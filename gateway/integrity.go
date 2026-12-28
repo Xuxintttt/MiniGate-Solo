@@ -14,7 +14,7 @@ var bundleFiles = map[string]string{
 	"local.minigate.solo.plist":          "7e90c778a077c3b881b47709126a162ed1666abeb95a991b588d2947fe2f3b53",
 	"location":                           "0de49b78a84778bf42b3f89c6e13223916e7e5807d38a5eadd1fcecda7857054",
 	"network.py":                         "b331aa8d2a41a4cd310653f3b3a1c386d6b2cf60fdb4a4588c29cbbb42fcdc67",
-	"policy.py":                          "6d482abb3d01a7b764c1fff9d7d417be8471e4a4987f2e638f4af80a313067aa",
+	"policy.py":                          "dd7988aed8a14a317b66d82e8cf771a182b7530246d39a50db86d258511f8c41",
 	"release.py":                         "4bb9f7c6326f848ad68aa27be8f735ffda5a309f5482558b057cdd3035b9a461",
 	"runtime/psutil/__init__.py":         "d138a5786b163b56ba86ea0b2d5589dfca37e1bcdf8de1057fe1e933d6ab808a",
 	"runtime/psutil/_common.py":          "1bbce9fd97e6f5439a0d385f28401f527c5a9d978d9d062593d7ef6fe215fc75",
@@ -22,5 +22,5 @@ var bundleFiles = map[string]string{
 	"runtime/psutil/_psosx.py":           "89f0ea0e9c1fe38f224b612792bf31d07c8880d79281806e5379c00514f6b3f2",
 	"runtime/psutil/_psposix.py":         "288887b58f5939e3b00e021f6e7b490c2f7f4852804a359918ab7d9c6fb39839",
 	"runtime/psutil/_psutil_osx.abi3.so": "ff4568b9187ca7b37c5134aaf614ffb061e7fedccebd84158343afb05991b8e2",
-	"solo.py":                            "151041f03a48d765dcf5a63e5e3796f9919f432e7e9ded25a250a88de2e199d6",
+	"solo.py":                            "badef8f1f40b299806a6b763f649779a223070bea85589a7f9d7cf04dddbd3b8",
 }

@@ -6,3 +6,5 @@
 static inline gid_t mg_tag(uid_t uid, int app) { return (gid_t)(0x3d700000u + 2u*uid + (unsigned)app); }
 int mg_member(pid_t pid, int app);
 int mg_acl(const char *directory,int app,int change);
+int mg_own_responsibility(pid_t pid);
+pid_t mg_launch_app(int app, const char *work, char *const argv[], char *const envp[]);

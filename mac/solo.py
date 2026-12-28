@@ -28,6 +28,10 @@ pol=runpy.run_path(str(ROOT/'policy.py'))
 trusted=pol['trusted']
 if not trusted(ROOT,folder=True) or not trusted(PRIVATE,private=True,folder=True):sys.exit(76)
 class Failure(Exception):pass
+class LeaseFault(Failure):
+    def __init__(self,reason,message):
+        super().__init__(message)
+        self.reason=reason
 def require(ok,reason):
     if not ok:raise Failure(reason)
 def atomic(path,body,mode=0o600):
@@ -277,11 +281,14 @@ def lane(m):
     if 'IPv6: Off' not in info.splitlines():
         call('networksetup','-setv6off',SOLO+' Wi-Fi')
         time.sleep(.6)
-    require('Router: (null)' in info.splitlines() and 'IP address: '+m['Mac'] in info.splitlines(),'受控 Wi-Fi 地址异常')
-    require(call('ipconfig','getifaddr',m['Nic'],ok=False)==m['Mac'],'正在等待 Wi-Fi 链路')
+    require('Router: (null)' in info.splitlines(),'受控 Wi-Fi 地址异常')
+    if 'IP address: '+m['Mac'] not in info.splitlines():
+        raise LeaseFault('address','受控 Wi-Fi 地址异常')
+    if call('ipconfig','getifaddr',m['Nic'],ok=False)!=m['Mac']:
+        raise LeaseFault('address','正在等待 Wi-Fi 链路')
     if not route_ok(m):
         call('route','-n','add','-host',m['Endpoint'],m['Gateway'],ok=False)
-    require(route_ok(m),'入口专用路由尚未就绪')
+    if not route_ok(m):raise LeaseFault('route','入口专用路由尚未就绪')
 def wifi_identity(m):
     """Detect a change of Wi-Fi profile without saving SSIDs, BSSIDs or scans."""
     if not m.get('LanBinding') or m.get('WiFiDHCP') is not True:return ''
@@ -296,11 +303,45 @@ def wifi_identity(m):
         if addr and pol['hardware'](addr[1]):return 'adapter-'+pol['digest'](addr[1])
     except Exception:pass
     return ''
-def request_renewal(m):
+def auto_lease_key(m,profile):
+    # The same hotspot can return with the same profile and a different subnet.
+    # Require the existing paired DHCP enrollment and an associated interface.
+    if (not m.get('LanBinding') or m.get('WiFiDHCP') is not True or stopped()
+            or RECHECK.exists() or RENEW.exists() or (RUN/'minigate-solo.pause').exists()):return None
+    try:
+        if not pol['binding_mac'](m,pol['read_snapshot'](LAN_PIN,limit=512)):return None
+        if 'status: active' not in call('/sbin/ifconfig',m['Nic'],timeout=2):return None
+        return (m['ID'],m['Nic'],m['Mac'],m['Mask'],m['Gateway'],m['LanBinding'],profile)
+    except Exception:return None
+
+def note_lease_failure(state,m,profile,reason):
+    if reason not in ('address','route','unreachable','tcp_timeout'):
+        state.reset()
+        return False
+    key=auto_lease_key(m,profile)
+    missing=False
+    if key and reason=='tcp_timeout':
+        # An upstream outage alone must not cycle DHCP. No active LAN probes.
+        try:missing=pol['gateway_unresolved'](m,call('/usr/sbin/arp','-anl','-i',m['Nic'],timeout=2))
+        except Exception:pass
+    return state.observe(key,reason,missing,time.monotonic())
+
+def request_auto_lease(state,m,profile,watch,started):
+    # Recheck the machine under the control lock. The existing bridge lock,
+    # watcher, short-lived DHCP filter and address validation remain mandatory.
+    if not state.pending:return
+    if not watch or watch.poll() is not None or watch_stalled(watch.pid,started):
+        state.reset()
+        return
+    if state.consume(auto_lease_key(m,profile),time.monotonic()):
+        request_renewal(m,automatic=True)
+        with contextlib.suppress(OSError):log('受控链路连续不可达，自动重新取址')
+
+def request_renewal(m,automatic=False):
     require(not stopped() and location()==SOLO and (PRIVATE/'ready').exists(),'请先连接境外网络')
     require(m.get('LanBinding') and m.get('WiFiDHCP') is True,'需要已配对并自动获取地址的 Wi-Fi')
-    atomic(RENEW,dict(requested=time.time()));atomic(RECHECK,b'1')
-    status('换网中，正在保护下获取 Wi-Fi 地址')
+    atomic(RENEW,dict(requested=time.time(),automatic=automatic));atomic(RECHECK,b'1')
+    status('当前地址或网关连续不可达，正在保护下自动重新取址' if automatic else '换网中，正在保护下获取 Wi-Fi 地址')
 def renew_wifi(m):
     """Called after the old relay/bridge exits and before any new permit.
     Temporary DHCP never changes the saved Automatic location. No DNS, route
@@ -361,6 +402,16 @@ def renew_wifi(m):
         # Never leave the temporary service as the operating profile.
         restore_static(m)
         raise
+def commit_lease(m,candidate,watch):
+    # renew_wifi has already pinned the candidate in SystemConfiguration.
+    # A failed manifest-independent config write must restore the previous IP.
+    try:
+        stopchild(watch)
+        atomic(ROOT/'machine.json',candidate,0o644)
+    except Exception:
+        restore_static(m)
+        raise
+
 def restore_static(m):
     guard('lock')
     nic=m['Nic']
@@ -448,6 +499,8 @@ def run():
         if stopped():return
         # Never switch to Automatic from the watchdog, including on errors or reboot.
         watch=relay=None
+        watch_started=0
+        auto=pol['AutoLease']()
         recovery=pol['RecoveryState']()
         with contextlib.suppress(OSError):RECOVERY.unlink(missing_ok=True)
         # On boot, restore deny rules even before a GUI login or keychain is available.
@@ -473,6 +526,7 @@ def run():
                         if wifi and present and wifi.split('-')[0]==present.split('-')[0] and wifi!=present and not RENEW.exists():
                             request_renewal(m)
                         if not wifi:wifi=present
+                        request_auto_lease(auto,m,present,watch,watch_started)
                         if RENEW.exists():
                             # Revoke the previous /32 before acquiring an address.
                             RECHECK.unlink(missing_ok=True)
@@ -486,17 +540,19 @@ def run():
                                         restore_static(m)
                                         raise Failure('上次换网被中断，已恢复受保护地址')
                                     atomic(RENEW,dict(inProgress=True))
-                                    journal('dhcp_start')
-                                    try:candidate=renew_wifi(m)
+                                    journal('dhcp_auto' if request.get('automatic') is True else 'dhcp_start')
+                                    try:
+                                        candidate=renew_wifi(m)
+                                        commit_lease(m,candidate,watch)
                                     except Exception:
                                         journal('dhcp_failed',m=m);raise
-                                    stopchild(watch);watch=None
-                                    atomic(ROOT/'machine.json',candidate,0o644)
+                                    watch=None
                                     m=candidate
                                     guard('lock')
                                     journal('dhcp_ok','blocked',m)
                                     log('已更新受控 Wi-Fi 地址，准备重新核验')
                             finally:
+                                auto.renewed(time.monotonic())
                                 RENEW.unlink(missing_ok=True)
                                 wifi=wifi_identity(m) or present;pending_wifi=''
                                 guard('lock')
@@ -513,6 +569,11 @@ def run():
                         require(watch.poll() is None,'独立守护未就绪')
                         guard('lock')
                         guard('shutdown')
+                        # Consume a user retry under the control lock, including
+                        # when lane() fails before a Relay can be started.
+                        if RECHECK.exists():
+                            auto.reset()
+                            RECHECK.unlink(missing_ok=True)
                         try:lane(m)
                         except Failure as problem:
                             if str(problem)=='正在等待 Wi-Fi 链路' and not was_down:
@@ -522,7 +583,6 @@ def run():
                         if was_down:
                             journal('wifi_up','blocked',m)
                             was_down=False
-                        RECHECK.unlink(missing_ok=True)
                         if stopped():break
                         with contextlib.suppress(OSError):ATTEMPT.unlink(missing_ok=True)
                         relay=sp.Popen([ROOT/'Relay'],stdin=sp.DEVNULL,stdout=sp.DEVNULL)
@@ -534,6 +594,7 @@ def run():
                                 relay.pid,time.time(),time.clock_gettime(time.CLOCK_MONOTONIC))
                             record_recovery(sample)
                             if sample:
+                                auto.reset()
                                 journal('opened' if sample['phase']=='first' else 'restored','checked',m,
                                         dial_info(relay.pid,True),ms=sample['elapsed'],retry=attempts)
                                 attempts=0
@@ -577,6 +638,10 @@ def run():
                         if why!='recheck':attempts+=1
                         trace_failure(m,message,why,pid,attempts,isolated)
                     if stopped():break
+                    # Only a failed pre-handshake dial of this isolated generation
+                    # can request renewal. Never infer it from the journal or UI.
+                    reason=dial_info(pid,False).get('reason') if why=='link' and isolated else None
+                    if note_lease_failure(auto,m,present,reason):continue
                     if pending_wifi and not RECHECK.exists():continue
                     if RECHECK.exists():status('已收回许可，重新核验中')
                     elif watch.poll() is not None:status('守护进程中断，正在恢复')
@@ -594,6 +659,9 @@ def run():
                         with contextlib.suppress(Exception):isolate_child(relay)
                         relay=None
                         record_recovery(recovery.interrupted('link',time.time(),time.clock_gettime(time.CLOCK_MONOTONIC)))
+                    if isinstance(e,LeaseFault):
+                        if note_lease_failure(auto,m,present,e.reason):continue
+                    else:auto.reset()
                     report_error(e)
                     if not isinstance(e,Failure) or str(e)!='正在等待 Wi-Fi 链路':
                         journal(pol['event_reason'](str(e) if isinstance(e,Failure) else '','link',{}))

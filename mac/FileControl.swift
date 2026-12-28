@@ -52,7 +52,8 @@ extension AllowedProgram {
     }
     func isMarked(_ app:NSRunningApplication)->Bool {
         guard let tag=marker, app.bundleIdentifier==id,app.bundleURL?.resolvingSymlinksInPath().path==bundle,app.processIdentifier>0 else{return false}
-        return mg_member(app.processIdentifier,tag)==1
+        let pid=app.processIdentifier
+        return mg_member(pid,tag)==1 && mg_member(pid,1-tag)==0 && mg_own_responsibility(pid)==1
     }
 }
 
@@ -77,20 +78,23 @@ func startLabelledApplication(_ index:Int32)->Int32 {
         let cfg=paired()
         guard let zone=cfg["Zone"] as? String,
               verified(trustedStatus()),!ownedFile(solo+"/stop") else{return 46}
-        let p=Process()
-        p.executableURL=binary
+        var args=[binary.path]
         var env=["HOME":fm.homeDirectoryForCurrentUser.path,"USER":NSUserName(),"LOGNAME":NSUserName(),"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","TZ":zone,"TMPDIR":NSTemporaryDirectory()]
         if index==1 {
-            p.arguments=["--user-data-dir="+native.appendingPathComponent("Profile").path,"--disable-quic","--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+            args += ["--user-data-dir="+native.appendingPathComponent("Profile").path,"--disable-quic","--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
             env["TMPDIR"]=native.appendingPathComponent("tmp").path+"/"
             env["CLAUDE_CONFIG_DIR"]=native.appendingPathComponent("Config").path
         }
-        p.environment=env;p.currentDirectoryURL=native.appendingPathComponent("Work")
-        p.standardInput=FileHandle.nullDevice;p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice
-        try p.run()
+        let pairs=env.map { $0.key+"="+$0.value }.sorted()
+        guard !(args+pairs).contains(where:{$0.utf8.contains(0)}) else{return 50}
+        let argv=args.map{strdup($0)}+[nil], envp=pairs.map{strdup($0)}+[nil]
+        defer {argv.forEach{free($0)};envp.forEach{free($0)}}
+        guard argv.dropLast().allSatisfy({$0 != nil}),envp.dropLast().allSatisfy({$0 != nil}) else{return 50}
+        let pid=mg_launch_app(index,native.appendingPathComponent("Work").path,argv,envp)
+        guard pid>1 else{return 51}
         for _ in 0..<48 {
-            if !p.isRunning{return 47}
-            if let app=NSRunningApplication(processIdentifier:p.processIdentifier),item.isMarked(app) {return 0}
+            if waitpid(pid,nil,WNOHANG)==pid{return 47}
+            if let app=NSRunningApplication(processIdentifier:pid),item.isMarked(app) {return 0}
             usleep(125000)
         }
         return 48

@@ -18,7 +18,7 @@ import (
 )
 
 // The pairing protocol and installed Mac guard are still compatible with 2.1.0.
-const controllerBuild = "4.7.0"
+const controllerBuild = "4.7.3"
 const ptrControl = "1.1.1.1.in-addr.arpa."
 const udpDNSLimit uint16 = 1232
 
@@ -154,7 +154,7 @@ func (g *relay) dnsPost(ctx context.Context, wire []byte, q dns.Question) (*dns.
 	req.Header.Set("Accept", "application/dns-message")
 	r, err := g.tr.RoundTrip(req)
 	if err != nil {
-		return nil, true, net.ErrClosed
+		return nil, transientTransport(err), net.ErrClosed
 	}
 	defer r.Body.Close()
 	media, _, me := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -164,7 +164,7 @@ func (g *relay) dnsPost(ctx context.Context, wire []byte, q dns.Question) (*dns.
 	raw, e := io.ReadAll(io.LimitReader(r.Body, 65536))
 	var reply dns.Msg
 	if e != nil {
-		return nil, true, net.ErrClosed
+		return nil, transientTransport(e), net.ErrClosed
 	}
 	if len(raw) > 65535 || len(raw) < 12 || binary.BigEndian.Uint16(raw[4:6]) != 1 || reply.Unpack(raw) != nil ||
 		!reply.Response || reply.Id != 0 || reply.Opcode != dns.OpcodeQuery || reply.Truncated || reply.Zero ||
@@ -423,7 +423,7 @@ func (g *relay) dnsReply(raw []byte, tcp bool) []byte {
 	if q.Qtype == dns.TypeAAAA {
 		return packDNS(r, limit, tcp)
 	}
-	ctx, cancel := context.WithTimeout(g.ctx, 7*time.Second)
+	ctx, cancel := context.WithTimeout(g.ctx, dnsReplyBudget)
 	defer cancel()
 	upstream, e := g.dnsExchange(ctx, q, permit)
 	if e != nil || ctx.Err() != nil || !permit() {

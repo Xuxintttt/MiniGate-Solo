@@ -23,6 +23,8 @@ clang -Wall -Werror -O2 -target arm64-apple-macos14.0 -framework Foundation -fob
 "$stage/guard-fixtures"
 python3 -I tests/test_mac_policy.py
 python3 -I tests/test_wifi_transition.py
+python3 -I tests/test_auto_lease.py
+python3 -I tests/test_lease_recovery.py
 python3 -I tests/test_cleanup.py
 python3 -I tests/test_resilience.py
 python3 -I tests/test_security_log.py

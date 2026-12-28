@@ -256,7 +256,7 @@ func (g *relay) verify(initial bool) error {
 	}
 	g.stage(stage)
 	before := g.readLocal()
-	ctx, cancel := context.WithTimeout(g.ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(g.ctx, verificationBudget)
 	defer cancel()
 	c, e := loadConfig()
 	if e != nil || !g.cfg.same(c) {
